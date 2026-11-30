@@ -108,7 +108,7 @@ export function TopNav({
             e.preventDefault();
             handleNav('/');
           }}
-          className="group font-display inline-flex shrink-0 items-center gap-2.5 text-[1.125rem] font-bold tracking-tight whitespace-nowrap text-slate-950 dark:text-white"
+          className="group font-wordmark inline-flex shrink-0 items-center gap-2.5 text-[1.125rem] font-bold tracking-[-0.03em] whitespace-nowrap text-slate-950 dark:text-white"
         >
           <svg
             aria-hidden="true"
@@ -118,7 +118,9 @@ export function TopNav({
           >
             <path d="M15.2 4.2a8.2 8.2 0 1 0 4.6 14.9A6.8 6.8 0 0 1 15.2 4.2z" />
           </svg>
-          moonset
+          <span>
+            moon<span className="text-indigo-600 dark:text-indigo-400">set</span>
+          </span>
         </a>
 
         <nav

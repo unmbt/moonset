@@ -52,12 +52,14 @@ export function Footer({ onNavigate }: FooterProps) {
               e.preventDefault();
               onNavigate('/');
             }}
-            className="font-display inline-flex items-center gap-2 text-base font-bold tracking-tight text-slate-950 dark:text-white"
+            className="font-wordmark inline-flex items-center gap-2 text-base font-bold tracking-[-0.03em] text-slate-950 dark:text-white"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" fill="currentColor">
               <path d="M15.2 4.2a8.2 8.2 0 1 0 4.6 14.9A6.8 6.8 0 0 1 15.2 4.2z" />
             </svg>
-            moonset
+            <span>
+              moon<span className="text-indigo-600 dark:text-indigo-400">set</span>
+            </span>
           </a>
           <p className="mt-3 max-w-xs text-[13px] leading-relaxed">
             月升则潮起，版本有序，更迭有据。为 MoonBit workspace 而生的版本规划与多生态发布工具。
