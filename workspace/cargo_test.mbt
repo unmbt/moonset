@@ -165,3 +165,229 @@ async test "v0.3.0 Cargo TOML parser: multiline strings, publish.workspace, subt
   let solo_loaded = @workspace.discover(single, include_commits=false)
   assert_eq(solo_loaded.snapshot.units.map(u => u.id), ["cargo:solo-crate"])
 }
+
+///|
+async fn write_cargo_test_file(
+  root : String,
+  rel : String,
+  content : String,
+) -> Unit {
+  let abs = @path.Path(root).join(@path.Path(rel)).to_string()
+  @fs.mkdir(
+    @path.Path(abs).dirname().to_string(),
+    recursive=true,
+    allow_existing=true,
+  )
+  @fs.write_text(abs, content)
+}
+
+///|
+async test "discover cargo workspace implicit path-dependency members in mixed workspace" {
+  let root = @fs.tmpdir(prefix="moonset-cargo-implicit-")
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
+  write_cargo_test_file(
+    root, "moon.mod", "name = \"acme/core\"\nversion = \"0.1.0\"\n",
+  )
+  write_cargo_test_file(
+    root,
+    ".changeset/config.json",
+    (
+      #|{
+      #|  "schemaVersion": 1,
+      #|  "experimental": {
+      #|    "mixedWorkspaces": {
+      #|      "mode": "unified",
+      #|      "workspaces": [
+      #|        { "id": "mbt", "ecosystem": "moonbit", "root": ".", "manager": "moon", "includeRoot": true },
+      #|        { "id": "rust", "ecosystem": "cargo", "root": "rust", "manager": "cargo", "includeRoot": false }
+      #|      ]
+      #|    }
+      #|  }
+      #|}
+    ),
+  )
+  write_cargo_test_file(
+    root,
+    "rust/Cargo.toml",
+    (
+      #|[workspace]
+      #|members = ["crates/app"]
+      #|exclude = ["crates/excluded"]
+      #|
+      #|[workspace.package]
+      #|version = "0.2.0"
+      #|
+      #|[workspace.dependencies]
+      #|acme-wsdep = { path = "crates/wsdep", version = "0.2.0" }
+    ),
+  )
+  write_cargo_test_file(
+    root,
+    "rust/crates/app/Cargo.toml",
+    (
+      #|[package]
+      #|name = "acme-app"
+      #|version = "0.1.0"
+      #|
+      #|[dependencies]
+      #|acme-direct = { path = "../direct", version = "^0.1.0" }
+      #|acme-wsdep = { workspace = true }
+      #|acme-excluded = { path = "../excluded/sub" }
+      #|acme-nested-ws = { path = "../nested-ws" }
+      #|acme-outside = { path = "../../../outside" }
+    ),
+  )
+  write_cargo_test_file(
+    root,
+    "rust/crates/direct/Cargo.toml",
+    (
+      #|[package]
+      #|name = "acme-direct"
+      #|version = "0.1.0"
+      #|
+      #|[dev-dependencies]
+      #|acme-leaf = { path = "../leaf" }
+      #|
+      #|[target.'cfg(unix)'.build-dependencies]
+      #|acme-target = { path = "../target-dep", version = "0.1.0" }
+    ),
+  )
+  write_cargo_test_file(
+    root,
+    "rust/crates/leaf/Cargo.toml",
+    (
+      #|[package]
+      #|name = "acme-leaf"
+      #|version = "0.1.0"
+      #|
+      #|[dev-dependencies]
+      #|acme-direct = { path = "../direct" }
+    ),
+  )
+  write_cargo_test_file(
+    root, "rust/crates/target-dep/Cargo.toml", "[package]\nname = \"acme-target\"\nversion = \"0.1.0\"\n",
+  )
+  write_cargo_test_file(
+    root, "rust/crates/wsdep/Cargo.toml", "[package]\nname = \"acme-wsdep\"\nversion.workspace = true\n",
+  )
+  // Must NOT be discovered: nested under `exclude`, separate `[workspace]`, or outside Cargo workspace root
+  write_cargo_test_file(
+    root, "rust/crates/excluded/sub/Cargo.toml", "[package]\nname = \"acme-excluded\"\nversion = \"0.1.0\"\n",
+  )
+  write_cargo_test_file(
+    root, "rust/crates/nested-ws/Cargo.toml", "[workspace]\n[package]\nname = \"acme-nested-ws\"\nversion = \"0.1.0\"\n",
+  )
+  write_cargo_test_file(
+    root, "outside/Cargo.toml", "[package]\nname = \"acme-outside\"\nversion = \"0.1.0\"\n",
+  )
+  write_cargo_test_file(
+    root, ".changeset/implicit-cargo.md", "---\n\"cargo:acme-direct\": minor\n\"cargo:acme-leaf\": patch\n\"cargo:acme-wsdep\": patch\n---\n\nRelease implicit Cargo workspace members.\n",
+  )
+
+  let loaded = @workspace.discover(root, include_commits=false)
+  assert_eq(loaded.snapshot.units.map(u => u.id), [
+    "cargo:acme-app", "cargo:acme-leaf", "cargo:acme-wsdep", "cargo:acme-direct",
+    "cargo:acme-target", "moonbit:acme/core",
+  ])
+
+  let plan = @engine.build_plan(loaded.snapshot, loaded.changesets)
+  assert_eq(plan.releases.map(r => r.unit_id), [
+    "cargo:acme-app", "cargo:acme-leaf", "cargo:acme-wsdep", "cargo:acme-direct",
+  ])
+  let direct_rel = plan.releases
+    .iter()
+    .find_first(r => r.unit_id == "cargo:acme-direct")
+    .unwrap()
+  assert_eq(direct_rel.new_version, "0.2.0")
+  let leaf_rel = plan.releases
+    .iter()
+    .find_first(r => r.unit_id == "cargo:acme-leaf")
+    .unwrap()
+  assert_eq(leaf_rel.new_version, "0.1.1")
+  let wsdep_rel = plan.releases
+    .iter()
+    .find_first(r => r.unit_id == "cargo:acme-wsdep")
+    .unwrap()
+  assert_eq(wsdep_rel.new_version, "0.2.1")
+
+  let version_plan = @engine.build_version_plan(loaded.snapshot, plan, @model.VersionOptions::{
+    dry_run: true,
+    no_changelog: true,
+    snapshot: false,
+    snapshot_tag: None,
+  })
+  assert_true(
+    version_plan.edits.any(e => {
+      e.path == "rust/crates/direct/Cargo.toml" &&
+      e.after_text.contains("version = \"0.2.0\"")
+    }),
+  )
+  assert_true(
+    version_plan.edits.any(e => {
+      e.path == "rust/crates/app/Cargo.toml" &&
+      e.after_text.contains("version = \"^0.2.0\"")
+    }),
+  )
+  assert_true(
+    version_plan.edits.any(e => {
+      e.path == "rust/Cargo.toml" &&
+      e.after_text.contains("version = \"0.2.1\"")
+    }),
+  )
+
+  // File changes inside an implicitly discovered Cargo crate must be recognized as relevant
+  let snapshot_with_changes : @model.WorkspaceSnapshot = {
+    ..loaded.snapshot,
+    changed_files: ["rust/crates/direct/src/lib.rs"],
+  }
+  assert_eq(@engine.relevant_changes(snapshot_with_changes), [
+    "rust/crates/direct/src/lib.rs",
+  ])
+}
+
+///|
+async test "discover cargo root package with empty [workspace] and single-crate isolation" {
+  // 1. Root [package] + empty [workspace] with includeRoot = true
+  let with_root = @fs.tmpdir(prefix="moonset-cargo-root-ws-")
+  defer (@fs.remove(with_root, recursive=true) catch { _ => () })
+  write_cargo_test_file(
+    with_root, ".changeset/config.json", "{\"experimental\":{\"mixedWorkspaces\":{\"mode\":\"coexist\",\"workspaces\":[{\"id\":\"rust\",\"ecosystem\":\"cargo\",\"root\":\".\",\"manager\":\"cargo\",\"includeRoot\":true}]}}}",
+  )
+  write_cargo_test_file(
+    with_root, "Cargo.toml", "[package]\nname = \"acme-root\"\nversion = \"0.1.0\"\n\n[dependencies]\nacme-helper = { path = \"crates/helper\", version = \"0.1.0\" }\n\n[workspace]\n",
+  )
+  write_cargo_test_file(
+    with_root, "crates/helper/Cargo.toml", "[package]\nname = \"acme-helper\"\nversion = \"0.1.0\"\n",
+  )
+  let loaded_with_root = @workspace.discover(with_root, include_commits=false)
+  assert_eq(loaded_with_root.snapshot.units.map(u => u.id), [
+    "cargo:acme-root", "cargo:acme-helper",
+  ])
+
+  // 2. Root [package] + empty [workspace] with includeRoot = false still discovers implicit path deps
+  write_cargo_test_file(
+    with_root, ".changeset/config.json", "{\"experimental\":{\"mixedWorkspaces\":{\"mode\":\"coexist\",\"workspaces\":[{\"id\":\"rust\",\"ecosystem\":\"cargo\",\"root\":\".\",\"manager\":\"cargo\",\"includeRoot\":false}]}}}",
+  )
+  let loaded_without_root = @workspace.discover(
+    with_root,
+    include_commits=false,
+  )
+  assert_eq(loaded_without_root.snapshot.units.map(u => u.id), [
+    "cargo:acme-helper",
+  ])
+
+  // 3. Single-crate Cargo root WITHOUT [workspace] does NOT implicitly include path deps
+  let single = @fs.tmpdir(prefix="moonset-cargo-non-ws-")
+  defer (@fs.remove(single, recursive=true) catch { _ => () })
+  write_cargo_test_file(
+    single, ".changeset/config.json", "{\"experimental\":{\"mixedWorkspaces\":{\"mode\":\"coexist\",\"workspaces\":[{\"id\":\"rust\",\"ecosystem\":\"cargo\",\"root\":\".\",\"manager\":\"cargo\",\"includeRoot\":true}]}}}",
+  )
+  write_cargo_test_file(
+    single, "Cargo.toml", "[package]\nname = \"solo-root\"\nversion = \"0.1.0\"\n\n[dependencies]\nlocal-dep = { path = \"crates/local-dep\", version = \"0.1.0\" }\n",
+  )
+  write_cargo_test_file(
+    single, "crates/local-dep/Cargo.toml", "[package]\nname = \"local-dep\"\nversion = \"0.1.0\"\n",
+  )
+  let loaded_single = @workspace.discover(single, include_commits=false)
+  assert_eq(loaded_single.snapshot.units.map(u => u.id), ["cargo:solo-root"])
+}
