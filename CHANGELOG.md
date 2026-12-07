@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 - 2026-12-05
+
+### Patch Changes
+
+- [`d33740a`](https://github.com/unmbt/moonset/commit/d33740a179af5eaa1cbeab0e91282f54de12e2b4) Thanks [@Wyatex](https://github.com/Wyatex)! - Discover implicit Cargo workspace members referenced via local `path` dependencies (including transitive, target-specific, and `[workspace.dependencies]`-inherited paths) so legitimate mixed-workspace changes enter release plans properly.
+
 ## 0.4.2 - 2026-11-30
 
 ### Patch Changes
