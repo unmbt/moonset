@@ -145,5 +145,7 @@ moonset/
   - `moonset-linux-arm64`（基于 `ubuntu-22.04-arm` 构建）
   - `moonset-darwin-arm64`（基于 `macos-15` 构建）
   - `moonset-win32-x64.exe`（基于 `windows-latest` 构建）
-  - `SHA256SUMS`（覆盖上述全部资产的 SHA-256 校验文件）
-- CI Runner 由 `setup` Action（`setup/install.sh`）下载并校验 `SHA256SUMS` 后注入 `GITHUB_PATH`（支持 `v0.1.0` 精确 tag 与 `v1` 浮动主版本标签解析）；普通开发者终端安装请使用 `scripts/install.sh`（Linux/macOS）或 `scripts/install.ps1`（Windows PowerShell），两者均安装到 `~/.unmbt` 并强制执行 `SHA256SUMS` 校验。当 `release-binaries.yml` 完成正式 SemVer tag（不含 `-` 预发布后缀）的资产发布后，自动通过 GitHub API 将 `v1` 浮动标签对齐到该正式 release tag 的提交。
+  - `moonset-<platform>.tar.gz`（含对应平台可执行文件与完整 `licenses/` 第三方许可目录的自包含压缩包）
+  - `licenses-<platform>.tar.gz`（与裸二进制配套的第三方许可与构建来源归档，经 `scripts/stage-licenses.mbtx` 收集并由 `scripts/check-licenses.mbtx` 校验）
+  - `SHA256SUMS`（覆盖上述全部二进制与压缩包资产的 SHA-256 校验文件）
+- CI Runner 由 `setup` Action（`setup/install.sh`）下载并校验 `SHA256SUMS` 后注入 `GITHUB_PATH`（支持 `v0.1.0` 精确 tag 与 `v1` 浮动主版本标签解析）；普通开发者终端安装请使用 `scripts/install.sh`（Linux/macOS）或 `scripts/install.ps1`（Windows PowerShell），两者均安装到 `~/.unmbt`、强制执行 `SHA256SUMS` 校验，并在当前 Release 提供对应 `licenses-<platform>.tar.gz` 时一并校验并解压许可文件包。当 `release-binaries.yml` 完成正式 SemVer tag（不含 `-` 预发布后缀）的资产发布后，自动通过 GitHub API 将 `v1` 浮动标签对齐到该正式 release tag 的提交。

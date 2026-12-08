@@ -314,7 +314,7 @@ moon info && moon fmt   # 更新接口并格式化
 
 ### 许可
 
-以 [MIT](LICENSE) 授权。
+本项目原创代码以 [MIT](LICENSE) 授权。第三方依赖保留其各自许可，详见 [第三方许可声明](THIRD_PARTY_NOTICES.md)（包含 `mizchi/semver`、`moonbitlang/moon_config`、`moonbitlang/lexer` 及 MoonBit 标准库 / 运行时使用的 Apache-2.0 协议文本）。如需包含完整许可目录的自包含压缩包，请下载 Release 中的 `moonset-<platform>.tar.gz`；若单独分发裸二进制文件，请同时附带对应的 `licenses-<platform>.tar.gz`。
 
 <div align="right"><a href="#-moonset">↑ 回到顶部</a></div>
 
@@ -538,7 +538,7 @@ Issues and pull requests are warmly welcome. Before contributing, please read th
 
 ### License
 
-Released under the [MIT](LICENSE).
+Original project code is released under the [MIT](LICENSE) license. Third-party dependencies retain their own licenses; see [Third-party notices](THIRD_PARTY_NOTICES.md) (including Apache-2.0 texts for `mizchi/semver`, `moonbitlang/moon_config`, `moonbitlang/lexer`, and the MoonBit standard library / runtime). Use `moonset-<platform>.tar.gz` for a self-contained archive with its `licenses/` bundle; when redistributing a bare executable, keep the matching `licenses-<platform>.tar.gz` alongside it.
 
 <div align="center">
 

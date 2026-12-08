@@ -1,0 +1,170 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+// Verify staged third-party license bundles, release archives, and source files.
+
+///|
+let required : Array[String] = [
+  "project-MIT.txt", "THIRD_PARTY_NOTICES.md", "FIXED-PROVENANCE.md", "Apache-2.0.txt",
+  "simdutf-MIT.txt", "mizchi-semver-Apache-2.0.txt", "unmbt-moon-manifest-MIT.txt",
+  "unmbt-cac-MIT.txt", "MoonBit-core-LICENSE.txt", "MoonBit-core-NOTICE.txt", "MoonBit-core-version.txt",
+  "MoonBit-runtime-NOTICE.txt", "libbacktrace-BSD.txt", "BUILD-PROVENANCE.txt",
+]
+
+///|
+async fn require_files(root : String, names : Array[String]) -> Unit {
+  for name in names {
+    let path = root + "/" + name
+    if !@fs.exists(path) || @fs.kind(path) != @fs.Regular {
+      fail("Missing license/notice: " + path)
+    }
+    if @fs.read_text(path).trim() == "" {
+      fail("Empty license/notice: " + path)
+    }
+  }
+}
+
+///|
+async fn check_source(root : String) -> Unit {
+  require_files(root, [
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "third_party/Apache-2.0.txt", "third_party/simdutf-MIT.txt",
+    "third_party/PROVENANCE.md",
+  ])
+  let apache = @fs.read_text(root + "/third_party/Apache-2.0.txt")
+  if !apache.contains("Apache License") ||
+    !apache.contains("Version 2.0, January 2004") {
+    fail("Invalid Apache-2.0 license text in third_party/Apache-2.0.txt")
+  }
+  let notices = @fs.read_text(root + "/THIRD_PARTY_NOTICES.md")
+  for
+    component in [
+      "mizchi/semver", "unmbt/moon-manifest", "unmbt/cac", "moonbitlang/moon_config",
+      "moonbitlang/lexer", "simdutf", "libbacktrace",
+    ] {
+    if !notices.contains(component) {
+      fail("THIRD_PARTY_NOTICES.md is missing component: " + component)
+    }
+  }
+}
+
+///|
+async fn check_bundle(root : String) -> Unit {
+  require_files(root, required)
+  for
+    pair in [
+      ("LICENSE", "project-MIT.txt"),
+      ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+      ("third_party/PROVENANCE.md", "FIXED-PROVENANCE.md"),
+      ("third_party/Apache-2.0.txt", "Apache-2.0.txt"),
+      ("third_party/simdutf-MIT.txt", "simdutf-MIT.txt"),
+    ] {
+    let (source, name) = pair
+    assert_eq(@fs.read_binary(root + "/" + name), @fs.read_binary(source))
+  }
+  for
+    apache_file in [
+      "Apache-2.0.txt", "mizchi-semver-Apache-2.0.txt", "MoonBit-core-LICENSE.txt",
+    ] {
+    let text = @fs.read_text(root + "/" + apache_file)
+    if !text.contains("Apache License") ||
+      !text.contains("Version 2.0, January 2004") {
+      fail("Invalid Apache-2.0 text in staged file: " + apache_file)
+    }
+  }
+  let core_notice = @fs.read_text(root + "/MoonBit-core-NOTICE.txt")
+  if !core_notice.contains("International Digital Economy Academy") {
+    fail("MoonBit-core-NOTICE.txt missing expected attribution")
+  }
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  if args.length() == 3 && args[1] == "--source" {
+    check_source(args[2])
+  } else if args.length() == 3 && args[1] == "--bundle" {
+    check_bundle(args[2])
+  } else if (
+      args.length() == 4 || (args.length() == 6 && args[4] == "--expect-file")
+    ) &&
+    args[1] == "--archive" {
+    let temp = @fs.tmpdir(prefix="moonset-license-archive-")
+    defer (@fs.remove(temp, recursive=true) catch { _ => () })
+    ignore(
+      @process.run(
+        "tar",
+        ["-xzf", args[2], "-C", temp],
+        stdin=Empty,
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    check_bundle(temp + "/" + args[3])
+    if args.length() == 6 {
+      let expected = temp + "/" + args[5]
+      if !@fs.exists(expected) || @fs.kind(expected) != @fs.Regular {
+        fail("Missing expected file in archive: " + expected)
+      }
+      if @fs.file_size(expected) == 0L {
+        fail("Empty expected file in archive: " + expected)
+      }
+    }
+  } else {
+    fail(
+      "Usage: check-licenses.mbtx --source DIR | --bundle DIR | --archive TAR LICENSE_SUBDIR [--expect-file RELPATH]",
+    )
+  }
+  println("PASS: third-party licenses and notices verified")
+}
+
+///|
+async test "missing or empty required notices fail" {
+  let root = @fs.tmpdir(prefix="moonset-license-regression-")
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
+  for name in required {
+    let parts = name.split("/").map(x => x.to_owned()).collect()
+    let parent = if parts.length() <= 1 {
+      root
+    } else {
+      root + "/" + parts[:parts.length() - 1].join("/")
+    }
+    if !@fs.exists(parent) {
+      @fs.mkdir(parent, recursive=true, allow_existing=true)
+    }
+    @fs.write_text(root + "/" + name, "fixture")
+  }
+  require_files(root, required)
+  for
+    name in [
+      "Apache-2.0.txt", "mizchi-semver-Apache-2.0.txt", "MoonBit-core-NOTICE.txt",
+    ] {
+    @fs.remove(root + "/" + name)
+    assert_true(
+      try {
+        require_files(root, required)
+        false
+      } catch {
+        _ => true
+      },
+    )
+    @fs.write_text(root + "/" + name, " \n")
+    assert_true(
+      try {
+        require_files(root, required)
+        false
+      } catch {
+        _ => true
+      },
+    )
+    @fs.write_text(root + "/" + name, "restored")
+  }
+  require_files(root, required)
+}

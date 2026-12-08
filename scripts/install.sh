@@ -12,6 +12,7 @@ while [ "$#" -gt 0 ]; do
     uninstall|--uninstall)
       echo "Uninstalling $BIN_NAME..."
       rm -f "$BIN_PATH"
+      rm -rf "$INSTALL_DIR/licenses/moonset"
       echo "Uninstalled successfully."
       exit 0
       ;;
@@ -61,6 +62,7 @@ case "${OS_KEY}-${ARCH_KEY}" in
     exit 1
     ;;
 esac
+LICENSES_ASSET="licenses-${OS_KEY}-${ARCH_KEY}.tar.gz"
 
 if [ -n "$REQUESTED_VERSION" ]; then
   case "$REQUESTED_VERSION" in
@@ -81,6 +83,7 @@ fi
 RELEASE_TAG=$(printf '%s\n' "$RELEASE_JSON" | grep '"tag_name":' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
 TARGET_VERSION="${RELEASE_TAG#v}"
 DOWNLOAD_URL=$(printf '%s\n' "$RELEASE_JSON" | grep "browser_download_url" | grep "/${ASSET_NAME}\"" | head -n 1 | cut -d '"' -f 4)
+LICENSES_URL=$(printf '%s\n' "$RELEASE_JSON" | grep "browser_download_url" | grep "/${LICENSES_ASSET}\"" | head -n 1 | cut -d '"' -f 4 || true)
 CHECKSUM_URL=$(printf '%s\n' "$RELEASE_JSON" | grep "browser_download_url" | grep "/SHA256SUMS\"" | head -n 1 | cut -d '"' -f 4)
 
 if [ -z "$TARGET_VERSION" ] || [ -z "$DOWNLOAD_URL" ] || [ -z "$CHECKSUM_URL" ]; then
@@ -91,7 +94,7 @@ fi
 if [ -f "$BIN_PATH" ]; then
   CURRENT_RAW="$("$BIN_PATH" -V 2>/dev/null || "$BIN_PATH" --version 2>/dev/null || echo "unknown")"
   CURRENT_VERSION="${CURRENT_RAW#moonset }"
-  if [ "$CURRENT_VERSION" = "$TARGET_VERSION" ]; then
+  if [ "$CURRENT_VERSION" = "$TARGET_VERSION" ] && { [ -z "$LICENSES_URL" ] || [ -d "$INSTALL_DIR/licenses/moonset" ]; }; then
     echo "✨ You already have moonset v$TARGET_VERSION installed at $BIN_PATH."
     exit 0
   else
@@ -118,6 +121,12 @@ if ! curl --fail --show-error --location --output "$TMP_DIR/SHA256SUMS" "$CHECKS
   echo "Failed to download SHA256SUMS. The existing installation was not changed." >&2
   exit 1
 fi
+if [ -n "$LICENSES_URL" ]; then
+  if ! curl --fail --show-error --location --output "$TMP_DIR/$LICENSES_ASSET" "$LICENSES_URL"; then
+    echo "Failed to download $LICENSES_ASSET. The existing installation was not changed." >&2
+    exit 1
+  fi
+fi
 
 if [ ! -s "$TMP_DIR/$ASSET_NAME" ]; then
   echo "Downloaded file is empty: $ASSET_NAME" >&2
@@ -131,6 +140,9 @@ fi
     echo "Asset $ASSET_NAME not found in SHA256SUMS" >&2
     exit 1
   fi
+  if [ -n "$LICENSES_URL" ]; then
+    tr -d '\r' < SHA256SUMS | awk -v asset="$LICENSES_ASSET" '($2 == asset || $2 == "*" asset) { print $1 "  " asset; found=1 } END { exit !found }' >> verify.sha256
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum -c verify.sha256
   elif command -v shasum >/dev/null 2>&1; then
@@ -143,6 +155,16 @@ fi
 
 chmod +x "$TMP_DIR/$ASSET_NAME"
 mv -f "$TMP_DIR/$ASSET_NAME" "$BIN_PATH"
+
+if [ -n "$LICENSES_URL" ]; then
+  mkdir -p "$TMP_DIR/licenses-extract"
+  tar -xzf "$TMP_DIR/$LICENSES_ASSET" -C "$TMP_DIR/licenses-extract"
+  if [ -d "$TMP_DIR/licenses-extract/licenses" ]; then
+    mkdir -p "$INSTALL_DIR/licenses"
+    rm -rf "$INSTALL_DIR/licenses/moonset"
+    mv "$TMP_DIR/licenses-extract/licenses" "$INSTALL_DIR/licenses/moonset"
+  fi
+fi
 
 echo ""
 echo "✅ Installed $BIN_NAME v$TARGET_VERSION successfully to $BIN_PATH"

@@ -103,7 +103,7 @@ MoonBit workspace 可以包含多个 `moon.mod`、`moon.pkg` 和 `moon.work`，�
 
 | ID | 需求 | 验收条件 | 状态 | 验证证据 |
 |---|---|---|---|---|
-| OPS-001 | 预编译二进制分发 | `release-binaries.yml` 按 tag 构建 Linux(x64/arm64)、macOS(arm64)、Windows(x64) 原生二进制与 `SHA256SUMS` 并随 Release 发布；`setup` Action 下载后必须完成 SHA-256 校验。 | Implemented (已完成 `v0.1.0` 流水线验证并支持 `@v1` 主版本解析) | `.github/workflows/release-binaries.yml`、`setup/install.sh`、`setup/action.yml` |
+| OPS-001 | 预编译二进制分发 | `release-binaries.yml` 按 tag 构建 Linux(x64/arm64)、macOS(arm64)、Windows(x64) 原生二进制、自包含压缩包与 `licenses-<platform>.tar.gz` 第三方许可归档及 `SHA256SUMS` 并随 Release 发布；`setup` Action 与安装脚本下载后必须完成 SHA-256 校验。 | Implemented (已完成 `v0.1.0` 流水线验证并支持 `@v1` 主版本解析) | `.github/workflows/release-binaries.yml`、`setup/install.sh`、`setup/action.yml`、`scripts/stage-licenses.mbtx`、`scripts/check-licenses.mbtx` |
 | OPS-002 | Action 审计事件与 `v1` 浮动标签 | `pr-check`、`pr-comment` 与根 `action.yml` 均输出脱敏紧凑 JSON `audit-event`（`schemaVersion`/`repository`/`runId`/`runAttempt`/`command`/`planFingerprint`/`result`/`durationMs`/`errorCode`）并写入 Step Summary；正式 SemVer tag 发布成功后自动更新 `v1` 浮动标签。 | Implemented | `scripts/lint-workflows.mbtx`、`action.yml`、`pr-check/action.yml`、`pr-comment/action.yml`、`.github/workflows/release-binaries.yml` |
 
 ## 8. 退出码契约

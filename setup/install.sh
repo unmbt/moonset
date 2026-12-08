@@ -73,6 +73,7 @@ case "${os_key}-${arch_key}" in
     exit 1
     ;;
 esac
+licenses_asset="licenses-${os_key}-${arch_key}.tar.gz"
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -110,12 +111,21 @@ resolved_tag="$(resolve_release_tag "$tag")"
 
 gh release download "$resolved_tag" -R "$repo" -p "$asset" -p "SHA256SUMS" -D "$tmp_dir"
 
+has_licenses=false
+if tr -d '\r' < "$tmp_dir/SHA256SUMS" | awk -v asset="$licenses_asset" '($2 == asset || $2 == "*" asset) { found=1 } END { exit !found }'; then
+  has_licenses=true
+  gh release download "$resolved_tag" -R "$repo" -p "$licenses_asset" -D "$tmp_dir"
+fi
+
 (
   cd "$tmp_dir"
   tr -d '\r' < SHA256SUMS | awk -v asset="$asset" '($2 == asset || $2 == "*" asset) { print $1 "  " asset; found=1 } END { exit !found }' > verify.sha256
   if [ ! -s verify.sha256 ]; then
     echo "Asset $asset not found in SHA256SUMS" >&2
     exit 1
+  fi
+  if [ "$has_licenses" = true ]; then
+    tr -d '\r' < SHA256SUMS | awk -v asset="$licenses_asset" '($2 == asset || $2 == "*" asset) { print $1 "  " asset; found=1 } END { exit !found }' >> verify.sha256
   fi
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum -c verify.sha256
@@ -132,6 +142,9 @@ cache_root="${base_cache}/moonset/${resolved_tag}"
 mkdir -p "$cache_root"
 cp "$tmp_dir/$asset" "$cache_root/$bin_name"
 chmod +x "$cache_root/$bin_name"
+if [ "$has_licenses" = true ]; then
+  tar -xzf "$tmp_dir/$licenses_asset" -C "$cache_root"
+fi
 
 if [ -n "${GITHUB_PATH:-}" ]; then
   printf '%s\n' "$(to_runner_path "$cache_root")" >> "$GITHUB_PATH"

@@ -28,15 +28,19 @@ jobs:
         include:
           - os: ubuntu-22.04
             asset: moonset-linux-x64
+            platform: linux-x64
             ext: ''
           - os: ubuntu-22.04-arm
             asset: moonset-linux-arm64
+            platform: linux-arm64
             ext: ''
           - os: macos-15
             asset: moonset-darwin-arm64
+            platform: darwin-arm64
             ext: ''
           - os: windows-latest
             asset: moonset-win32-x64.exe
+            platform: win32-x64
             ext: '.exe'
     runs-on: ${{ matrix.os }}
     permissions:
@@ -54,10 +58,12 @@ jobs:
       - run: moon update
       - run: moon check --target native --deny-warn
       - run: moon build --target native --release
+      - run: moon run scripts/check-licenses.mbtx --source .
       - name: Package and smoke-test binary
         shell: bash
         env:
           ASSET_NAME: ${{ matrix.asset }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -68,10 +74,19 @@ jobs:
           cp "$src" "dist/$ASSET_NAME"
           chmod +x "dist/$ASSET_NAME"
           "./dist/$ASSET_NAME" --version
+          moon run scripts/stage-licenses.mbtx --output dist/licenses
+          moon run scripts/check-licenses.mbtx --bundle dist/licenses
+          tar -czf "dist/moonset-${PLATFORM}.tar.gz" -C dist "$ASSET_NAME" licenses
+          tar -czf "dist/licenses-${PLATFORM}.tar.gz" -C dist licenses
+          moon run scripts/check-licenses.mbtx --archive "dist/moonset-${PLATFORM}.tar.gz" licenses --expect-file "$ASSET_NAME"
+          moon run scripts/check-licenses.mbtx --archive "dist/licenses-${PLATFORM}.tar.gz" licenses
       - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          path: |
+            dist/${{ matrix.asset }}
+            dist/moonset-${{ matrix.platform }}.tar.gz
+            dist/licenses-${{ matrix.platform }}.tar.gz
           if-no-files-found: error
 
   publish-release:
@@ -99,7 +114,7 @@ jobs:
             echo "Release tag must start with 'v', got: $tag" >&2
             exit 1
           fi
-          (cd dist && sha256sum moonset-* > SHA256SUMS && sha256sum -c SHA256SUMS)
+          (cd dist && sha256sum moonset-* licenses-* > SHA256SUMS && sha256sum -c SHA256SUMS)
           tmp_dir="$(mktemp -d)"
           trap 'rm -rf "$tmp_dir"' EXIT
           notes_file="$tmp_dir/notes.md"
@@ -114,11 +129,11 @@ jobs:
             extra_flags+=(--prerelease)
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/moonset-* dist/SHA256SUMS --clobber
+            gh release upload "$tag" dist/moonset-* dist/licenses-* dist/SHA256SUMS --clobber
           elif [ -s "$notes_file" ]; then
-            gh release create "$tag" dist/moonset-* dist/SHA256SUMS --title "$tag" --notes-file "$notes_file" "${extra_flags[@]}"
+            gh release create "$tag" dist/moonset-* dist/licenses-* dist/SHA256SUMS --title "$tag" --notes-file "$notes_file" "${extra_flags[@]}"
           else
-            gh release create "$tag" dist/moonset-* dist/SHA256SUMS --title "$tag" --generate-notes "${extra_flags[@]}"
+            gh release create "$tag" dist/moonset-* dist/licenses-* dist/SHA256SUMS --title "$tag" --generate-notes "${extra_flags[@]}"
           fi
           if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             major="${BASH_REMATCH[1]}"

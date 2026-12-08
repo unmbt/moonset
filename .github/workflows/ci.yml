@@ -27,12 +27,17 @@ jobs:
       - run: moon run scripts/embed-schema.mbtx --check
       - run: moon run scripts/gen-version.mbtx --check
       - run: moon run scripts/lint-workflows.mbtx
+      - run: moon test scripts/stage-licenses.mbtx --target native --deny-warn
+      - run: moon test scripts/check-licenses.mbtx --target native --deny-warn
+      - run: moon run scripts/check-licenses.mbtx --source .
       - run: moon check --target native --deny-warn
       - run: moon test --target native
       - run: moon check --target wasm-gc --deny-warn
       - run: moon test --target wasm-gc
       - run: moon build --target native --release
       - run: moon package
+      - run: moon run scripts/stage-licenses.mbtx --output target/ci-licenses
+      - run: moon run scripts/check-licenses.mbtx --bundle target/ci-licenses
       - run: moon run scripts/cli-integration.mbtx
       - run: moon info
       - run: moon fmt --check

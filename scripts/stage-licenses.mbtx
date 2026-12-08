@@ -1,0 +1,311 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+// Stage fixed third-party notices, .mooncakes dependency licenses, and MoonBit
+// toolchain core/runtime notices without network access.
+
+///|
+async fn run_stdout(program : String, args : Array[String]) -> String {
+  let res = @process.run(
+    program,
+    args,
+    stdin=Empty,
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  @utf8.decode_lossy(res.stdout_binary())
+}
+
+///|
+async fn sha256(path : String, os : String) -> String {
+  let output = if os == "Windows" {
+    run_stdout("certutil", ["-hashfile", path, "SHA256"])
+  } else if os == "Darwin" {
+    run_stdout("shasum", ["-a", "256", path])
+  } else {
+    run_stdout("sha256sum", [path])
+  }
+  for raw_line in output.replace_all(old="\r\n", new="\n").split("\n") {
+    let trimmed = raw_line.trim().to_owned()
+    let token = match trimmed.split(" ").next() {
+      Some(first) => first.to_owned().to_lower()
+      None => ""
+    }
+    if token.length() == 64 &&
+      token.iter().all(c => "0123456789abcdef".contains(c.to_string())) {
+      return token
+    }
+  }
+  fail("Missing SHA-256: " + path)
+}
+
+///|
+fn initial_comment(source : String) -> String raise {
+  guard source.has_prefix("/*") else {
+    fail("Missing upstream copyright header")
+  }
+  guard source.find("*/") is Some(end) else {
+    fail("Unterminated copyright header")
+  }
+  let notice = source[:end + 2].to_owned()
+  assert_true(notice.contains("Copyright"))
+  assert_true(notice.contains("License") || notice.contains("Redistribution"))
+  notice + "\n"
+}
+
+///|
+fn normalize_slash(path : String) -> String {
+  path.replace_all(old="\\", new="/")
+}
+
+///|
+async fn try_strip_moon_root(path : String, suffix : String) -> String? {
+  let normalized = normalize_slash(path)
+  guard normalized.strip_suffix(suffix) is Some(root) else { return None }
+  let root_str = root.to_owned()
+  if @fs.exists(root_str + "/lib/libmoonbitrun.o") {
+    Some(root_str)
+  } else {
+    None
+  }
+}
+
+///|
+async fn toolchain_root(windows : Bool) -> String {
+  for name in ["MOON_HOME", "MOON_TOOLCHAIN_ROOT"] {
+    if @env.get_env_var(name) is Some(raw) {
+      let root = normalize_slash(raw)
+      if @fs.exists(root + "/lib/libmoonbitrun.o") {
+        return root
+      }
+    }
+  }
+  let cmd = if windows { "where.exe" } else { "which" }
+  let located = run_stdout(cmd, ["moon"])
+  let suffix = if windows { "/bin/moon.exe" } else { "/bin/moon" }
+  for raw_line in located.replace_all(old="\r\n", new="\n").split("\n") {
+    let candidate = raw_line.trim().to_owned()
+    if candidate == "" {
+      continue
+    }
+    if try_strip_moon_root(candidate, suffix) is Some(root) {
+      return root
+    }
+    let resolved = @fs.realpath(candidate) catch { _ => "" }
+    if resolved != "" && try_strip_moon_root(resolved, suffix) is Some(root) {
+      return root
+    }
+  }
+  for home_env in ["HOME", "USERPROFILE"] {
+    if @env.get_env_var(home_env) is Some(home) {
+      let root = normalize_slash(home) + "/.moon"
+      if @fs.exists(root + "/lib/libmoonbitrun.o") {
+        return root
+      }
+    }
+  }
+  fail(
+    "Cannot locate MoonBit license inputs; set MOON_HOME to the build toolchain",
+  )
+}
+
+///|
+async fn stage(destination : String, files : Array[(String, Bytes)]) -> Unit {
+  for pair in files {
+    let (name, content) = pair
+    let parts = name.split("/").map(x => x.to_owned()).collect()
+    let parent = if parts.length() <= 1 {
+      destination
+    } else {
+      destination + "/" + parts[:parts.length() - 1].join("/")
+    }
+    if !@fs.exists(parent) {
+      @fs.mkdir(parent, recursive=true, allow_existing=true)
+    }
+    @fs.write_binary(destination + "/" + name, content)
+  }
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  let output_dir = if args.length() == 1 {
+    "target/licenses"
+  } else if args.length() == 3 && args[1] == "--output" {
+    args[2]
+  } else {
+    fail("Usage: stage-licenses.mbtx [--output DIR]")
+  }
+  let windows = @env.get_env_var("OS") == Some("Windows_NT")
+  let os = if windows {
+    "Windows"
+  } else {
+    run_stdout("uname", ["-s"]).trim().to_owned()
+  }
+  let root = toolchain_root(windows)
+  let files : Array[(String, Bytes)] = []
+  let provenance = StringBuilder()
+  let version = run_stdout("moon", ["version", "--all"])
+  provenance.write_string(
+    "License inputs for this build\nOS: " + os + "\n" + version + "\n",
+  )
+  for
+    pair in [
+      ("LICENSE", "project-MIT.txt"),
+      ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+      ("third_party/PROVENANCE.md", "FIXED-PROVENANCE.md"),
+      ("third_party/Apache-2.0.txt", "Apache-2.0.txt"),
+      ("third_party/simdutf-MIT.txt", "simdutf-MIT.txt"),
+      (".mooncakes/mizchi/semver/LICENSE", "mizchi-semver-Apache-2.0.txt"),
+      (".mooncakes/unmbt/moon-manifest/LICENSE", "unmbt-moon-manifest-MIT.txt"),
+      (".mooncakes/unmbt/cac/LICENSE", "unmbt-cac-MIT.txt"),
+      (root + "/lib/core/LICENSE", "MoonBit-core-LICENSE.txt"),
+      (root + "/lib/core/NOTICE", "MoonBit-core-NOTICE.txt"),
+      (root + "/lib/core/moon.mod", "MoonBit-core-version.txt"),
+    ] {
+    let (source, name) = pair
+    if !@fs.exists(source) {
+      fail("Missing license input: " + source)
+    }
+    let text = @fs.read_text(source)
+    if text.trim() == "" {
+      fail("Empty license input: " + source)
+    }
+    files.push((name, @fs.read_binary(source)))
+    provenance.write_string(name + " SHA256 " + sha256(source, os) + "\n")
+  }
+  let repo_apache = @fs.read_text("third_party/Apache-2.0.txt").replace_all(
+    old="\r\n",
+    new="\n",
+  )
+  let semver_apache = @fs.read_text(".mooncakes/mizchi/semver/LICENSE").replace_all(
+    old="\r\n",
+    new="\n",
+  )
+  if repo_apache != semver_apache {
+    fail(
+      "third_party/Apache-2.0.txt drifted from .mooncakes/mizchi/semver/LICENSE",
+    )
+  }
+  provenance.write_string("\n.mooncakes dependency manifests\n")
+  for
+    manifest in [
+      ".mooncakes/mizchi/semver/moon.mod", ".mooncakes/unmbt/moon-manifest/moon.mod",
+      ".mooncakes/unmbt/cac/moon.mod", ".mooncakes/moonbitlang/moon_config/moon.mod",
+      ".mooncakes/moonbitlang/lexer/moon.mod",
+    ] {
+    if !@fs.exists(manifest) {
+      fail("Missing dependency manifest: " + manifest)
+    }
+    if @fs.read_text(manifest).trim() == "" {
+      fail("Empty dependency manifest: " + manifest)
+    }
+    provenance.write_string(manifest + " SHA256 " + sha256(manifest, os) + "\n")
+  }
+  let runtime_dir = root + "/lib/runtime"
+  for req_c in ["runtime.c", "env.c", "utf.c", "sync_io.c", "backtrace.c"] {
+    if !@fs.exists(runtime_dir + "/" + req_c) {
+      fail(
+        "Missing required MoonBit runtime source: " + runtime_dir + "/" + req_c,
+      )
+    }
+  }
+  provenance.write_string("\nMoonBit runtime C notice inputs\n")
+  let runtime_notice = StringBuilder()
+  let runtime_entries = @fs.readdir(runtime_dir, sort=true)
+  for name in runtime_entries {
+    if !name.has_suffix(".c") {
+      continue
+    }
+    let path = runtime_dir + "/" + name
+    runtime_notice.write_string(
+      name + "\n" + initial_comment(@fs.read_text(path)) + "\n",
+    )
+    provenance.write_string(
+      "runtime/" + name + " SHA256 " + sha256(path, os) + "\n",
+    )
+  }
+  files.push(
+    ("MoonBit-runtime-NOTICE.txt", @utf8.encode(runtime_notice.to_string())),
+  )
+  let backtrace_h = root + "/include/backtrace.h"
+  if !@fs.exists(backtrace_h) {
+    fail("Missing backtrace.h: " + backtrace_h)
+  }
+  files.push(
+    (
+      "libbacktrace-BSD.txt",
+      @utf8.encode(initial_comment(@fs.read_text(backtrace_h))),
+    ),
+  )
+  provenance.write_string(
+    "include/backtrace.h SHA256 " + sha256(backtrace_h, os) + "\n",
+  )
+  provenance.write_string("\nMoonBit toolchain objects\n")
+  for
+    object in [
+      "libmoonbitrun.o", "simdutf.o", "moonbit_simdutf.o", "bt-exe.o", "bt-log.o",
+    ] {
+    let path = root + "/lib/" + object
+    if @fs.exists(path) {
+      provenance.write_string(object + " SHA256 " + sha256(path, os) + "\n")
+    } else {
+      provenance.write_string(
+        object + ": not supplied by this toolchain (optional linker input)\n",
+      )
+    }
+  }
+  provenance.write_string(
+    "simdutf upstream version: not independently exposed by the toolchain; object identity is the SHA256 above. License text source is recorded in FIXED-PROVENANCE.md.\n",
+  )
+  files.push(("BUILD-PROVENANCE.txt", @utf8.encode(provenance.to_string())))
+  stage(output_dir, files)
+  println("Staged third-party licenses to " + output_dir + " (" + os + ")")
+}
+
+///|
+test "runtime notice extraction rejects missing or malformed attribution" {
+  assert_eq(
+    initial_comment("/* Copyright Author. License: Apache-2.0 */\ncode"),
+    "/* Copyright Author. License: Apache-2.0 */\n",
+  )
+  for
+    source in [
+      "code only", "/* Copyright missing terminator", "/* no attribution */",
+    ] {
+    assert_true(
+      try {
+        ignore(initial_comment(source))
+        false
+      } catch {
+        _ => true
+      },
+    )
+  }
+}
+
+///|
+async test "staging creates a new nested bundle and is repeatable" {
+  let root = @fs.tmpdir(prefix="moonset-license-stage-")
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
+  let destination = root + "/new/licenses"
+  let files : Array[(String, Bytes)] = [
+    ("notice.txt", @utf8.encode("copyright\n")),
+    ("nested/extra.txt", @utf8.encode("extra\n")),
+  ]
+  stage(destination, files)
+  stage(destination, files)
+  for pair in files {
+    let (name, content) = pair
+    assert_eq(@fs.read_binary(destination + "/" + name), content)
+  }
+}
