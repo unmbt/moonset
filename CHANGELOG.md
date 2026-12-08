@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4 - 2026-12-08
+
+### Patch Changes
+
+- [`edba467`](https://github.com/unmbt/moonset/commit/edba467a732720dbd98e679a7968eb6cb1075c14) Thanks [@Wyatex](https://github.com/Wyatex)! - Include third-party license texts and notices (covering Apache-2.0 for `mizchi/semver`, `moonbitlang/moon_config`, `moonbitlang/lexer`, and the MoonBit standard library/runtime, plus `simdutf` and `libbacktrace` attributions), automated license staging/verification scripts, and release binary license bundles (`moonset-<platform>.tar.gz` and `licenses-<platform>.tar.gz`).
+
 ## 0.4.3 - 2026-12-05
 
 ### Patch Changes
