@@ -10,6 +10,8 @@ redistributing source or binaries.
 | mizchi/semver | https://github.com/mizchi/semver, 0.1.2 | Apache-2.0; SemVer 2.0.0 parsing and increment in `engine/version.mbt` |
 | unmbt/moon-manifest | https://github.com/unmbt/moon-manifest, 0.5.0 | MIT; lossless `moon.mod` / `moon.pkg` / `moon.work` parsing and edits |
 | unmbt/cac | https://github.com/unmbt/cac, 0.1.1 | MIT; CLI argument parsing |
+| unmbt/clack | https://github.com/unmbt/clack, 0.4.0 | MIT; interactive inline CLI prompts, terminal driver, and SGR styling |
+| bombshell-dev/clack (`@clack/prompts`, `@clack/core`) | https://github.com/bombshell-dev/clack, `@clack/prompts` v1.9.0 & `@clack/core` v1.6.0 | MIT; upstream prompt behavior and themes ported/adapted in `unmbt/clack` |
 | moonbitlang/moon_config | https://github.com/moonbitlang/parser, 0.4.6 | Apache-2.0; transitive dependency via `unmbt/moon-manifest` |
 | moonbitlang/lexer | https://github.com/moonbitlang/parser, 0.4.5 | Apache-2.0; transitive dependency via `unmbt/moon-manifest` |
 | MoonBit core and Native runtime | Actual compiler installation recorded in `BUILD-PROVENANCE.txt` | Apache-2.0, plus `core` `NOTICE` (IDEA, fdlibm, V8, Go, musl/Arm/Rich Felker, SunPro, FreeBSD notices); standard library/runtime incorporated into binaries |
@@ -18,9 +20,9 @@ redistributing source or binaries.
 
 ## Scope and host dependencies
 
-- `cli/tty_native.c` is original project code calling only Win32 Console APIs on
-  Windows and POSIX `termios`/`select`/`ioctl` system APIs on Linux/macOS; no
-  third-party C library is vendored or statically linked.
+- `unmbt/clack/term/native_stub.c` (from `unmbt/clack`, MIT) calls only Win32
+  Console APIs on Windows and POSIX `termios`/`select`/`ioctl` system APIs on
+  Linux/macOS; no third-party C library is vendored or statically linked.
 - Linux precompiled binaries dynamically link the host system C library (glibc)
   and do not statically bundle musl.
 - `doc-web/` is a private documentation site (`package.json`) not compiled into

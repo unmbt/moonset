@@ -36,4 +36,5 @@ import {
   "mizchi/semver@0.1.2",
   "unmbt/moon-manifest@0.5.0",
   "unmbt/cac@0.1.1",
+  "unmbt/clack@0.4.0",
 }

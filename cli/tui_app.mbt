@@ -1,4 +1,150 @@
 ///|
+fn build_clack_session(
+  no_color : Bool,
+  with_guide~ : Bool = true,
+) -> @clack.Session {
+  let color_level : @clack.ColorLevel = if terminal_color_enabled(
+      no_color, false,
+    ) {
+    @clack.detect_color_level(is_tty=true, env_lookup=fn(name) {
+      @env.get_env_var(name)
+    })
+  } else {
+    None
+  }
+  @clack.Session(
+    color_level~,
+    non_interactive=Fail,
+    with_guide~,
+    cancel_message="Canceled... 👋",
+  )
+}
+
+///|
+fn assign_bump_stages(
+  labels : Array[String],
+  chosen : Array[Int32],
+  major : Array[Int32],
+  minor : Array[Int32],
+) -> Array[@model.Change] {
+  let changes : Array[@model.Change] = []
+  for index in chosen {
+    let bump = if major.contains(index) {
+      @model.Major
+    } else if minor.contains(index) {
+      @model.Minor
+    } else {
+      @model.Patch
+    }
+    changes.push({ unit_id: labels[index], bump, })
+  }
+  changes
+}
+
+///|
+/// Split `$VISUAL` / `$EDITOR` into executable + args without invoking a shell (`SEC-001`).
+fn parse_editor_command() -> (String, Array[String])? {
+  let raw = match @env.get_env_var("VISUAL") {
+    Some(v) if v.trim() != "" => v.trim().to_owned()
+    _ =>
+      match @env.get_env_var("EDITOR") {
+        Some(v) if v.trim() != "" => v.trim().to_owned()
+        _ => return None
+      }
+  }
+  let parts : Array[String] = []
+  let current = StringBuilder()
+  let mut in_single = false
+  let mut in_double = false
+  for ch in raw.to_array() {
+    if ch == '\'' && !in_double {
+      in_single = !in_single
+    } else if ch == '"' && !in_single {
+      in_double = !in_double
+    } else if (ch == ' ' || ch == '\t') && !in_single && !in_double {
+      let token = current.to_string()
+      if token != "" {
+        parts.push(token)
+        current.reset()
+      }
+    } else {
+      current.write_char(ch)
+    }
+  }
+  let tail = current.to_string()
+  if tail != "" {
+    parts.push(tail)
+  }
+  if parts.is_empty() {
+    None
+  } else {
+    Some((parts[0], parts[1:].to_owned()))
+  }
+}
+
+///|
+/// Launch `$VISUAL`/`$EDITOR` on `file_path` via parameterized argv (never a shell).
+async fn open_in_external_editor(file_path : String) -> Bool {
+  guard parse_editor_command() is Some((program, base_args)) else {
+    return false
+  }
+  let args = base_args + [file_path]
+  let out = @process.Cmd(program, args).run(
+    stdin=Empty,
+    stdout=Collect,
+    stderr=Collect,
+  ) catch {
+    _ => return false
+  }
+  out.exit_code == 0
+}
+
+///|
+priv enum EditorOutcome {
+  EditorResult(String)
+  EditorEmpty
+  EditorError
+}
+
+///|
+/// Open an external editor to author a multi-line changeset summary.
+/// `@clack.run_prompt` has already restored cooked terminal mode before this runs.
+async fn edit_summary_in_editor(initial : String) -> EditorOutcome {
+  guard parse_editor_command() is Some(_) else { return EditorError }
+  let tmp = @fs.tmpdir(prefix="moonset-summary-") catch {
+    _ => return EditorError
+  }
+  defer (@fs.remove(tmp, recursive=true) catch { _ => () })
+  let draft_path = @path.Path(tmp).join(@path.Path("SUMMARY.md")).to_string()
+  let header = if initial.trim() != "" {
+    initial + "\n"
+  } else {
+    "\n\n# Please enter a summary for your changes.\n# An empty message aborts the editor.\n"
+  }
+  @fs.write_text(draft_path, header) catch {
+    _ => return EditorError
+  }
+  if !open_in_external_editor(draft_path) {
+    return EditorError
+  }
+  let raw = @fs.read_text(draft_path) catch { _ => return EditorError }
+  let kept = raw
+    .replace_all(old="\r\n", new="\n")
+    .split("\n")
+    .filter(line => !line.trim().has_prefix("#"))
+    .map(line => line.to_owned())
+    .collect()
+    .join("\n")
+    .trim()
+    .to_owned()
+  if kept == "" {
+    EditorEmpty
+  } else {
+    EditorResult(kept)
+  }
+}
+
+///|
 fn normalize_rel_path(path : String) -> String {
   let slash = path.replace_all(old="\\", new="/").trim().to_owned()
   let trimmed = if slash.has_prefix("./") {
@@ -233,71 +379,184 @@ fn is_pre_one_zero_version(version : String) -> Bool {
 }
 
 ///|
-fn summary_preview(summary : String) -> String {
-  let first_line = summary
-    .replace_all(old="\r\n", new="\n")
-    .split("\n")
-    .next()
-    .map(x => x.trim().to_owned())
-    .unwrap_or("")
-  let clipped = truncate_visual(first_line, 72)
-  if summary.contains("\n") && !clipped.has_suffix("...") {
-    clipped + " ..."
+priv enum SummaryPromptResult {
+  SummarySubmitted(String)
+  SummaryOpenEditor(String)
+  SummaryCancelled
+}
+
+///|
+/// Prompt for a changeset summary using `@core.TextModel`, intercepting `Ctrl+E`
+/// and empty `Enter` (when `$VISUAL`/`$EDITOR` is configured) to erase the
+/// active prompt frame cleanly before handing the terminal to the editor.
+async fn ask_summary_text(
+  session : @clack.Session,
+  message : String,
+  has_editor~ : Bool,
+) -> SummaryPromptResult {
+  let placeholder : String? = if has_editor {
+    Some("  (submit nothing to open an external editor)")
   } else {
-    clipped
+    None
+  }
+  let validate : ((String) -> String?)? = if has_editor {
+    None
+  } else {
+    Some(fn(s) { if s.trim() == "" { Some("Can't be empty.") } else { None } })
+  }
+  let model = @core.TextModel(
+    message,
+    placeholder?,
+    validate?,
+    with_guide=session.with_guide,
+  )
+  let open_editor = Ref(false)
+  let adapter = @core.PromptAdapter(
+    on_key=fn(ev, allow_back) {
+      if has_editor && ev.ctrl && (ev.code == End || ev.code == Char('e')) {
+        open_editor.val = true
+        Some(Submitted(model.value()))
+      } else if has_editor && ev.code == Enter && model.value().trim() == "" {
+        open_editor.val = true
+        Some(Submitted(""))
+      } else {
+        model.on_key(ev, allow_back~)
+      }
+    },
+    view=fn() {
+      if open_editor.val {
+        {
+          phase: Submitted,
+          message: "",
+          body: CustomLines(
+            header=[],
+            lines=[],
+            cursor_line=None,
+            footer=[],
+            clear_on_submit=true,
+          ),
+          submitted_summary: None,
+          with_guide: false,
+          max_rows: None,
+        }
+      } else {
+        model.view()
+      }
+    },
+  )
+  match @clack.run_prompt(adapter, session~) {
+    Submitted(val) =>
+      if open_editor.val {
+        SummaryOpenEditor(val)
+      } else {
+        SummarySubmitted(val)
+      }
+    Cancelled | StepBack => {
+      @clack.cancel(session~)
+      SummaryCancelled
+    }
   }
 }
 
 ///|
-fn confirm_first_major_release(
-  render_state : TuiRenderState,
+async fn ask_required_summary(
+  session : @clack.Session,
+  message : String,
+) -> String? {
+  match
+    @clack.text(
+      message,
+      validate=fn(s) {
+        if s.trim() == "" {
+          Some("Can't be empty.")
+        } else {
+          None
+        }
+      },
+      session~,
+    ) {
+    Submitted(s) => Some(s.trim().to_owned())
+    Cancelled | StepBack => {
+      @clack.cancel(session~)
+      None
+    }
+  }
+}
+
+///|
+async fn confirm_first_major_release(
+  session : @clack.Session,
   display_name : String,
-  color : Bool,
 ) -> Bool? {
-  let warn_lines = [
-    "The " +
+  let color = session.styler.enabled()
+  let body = "The " +
     style_red("major", color) +
     " version of " +
     style_blue(display_name, color) +
     " will be its " +
     style_red("first major release", color) +
-    " (1.0.0).",
+    " (1.0.0).\n" +
     "If you are unsure if this is correct, contact the package's maintainers " +
     style_red("before committing this changeset", color) +
-    ".",
-  ]
-  tui_print_static(
-    render_state,
-    render_note_box(
-      "IMPORTANT",
-      warn_lines,
-      title_yellow=true,
-      body_white=true,
-      with_guide=true,
-      columns=tty_cols(),
-      color~,
-    ),
+    "."
+  @clack.note(
+    style_yellow("IMPORTANT", color),
+    body,
+    format=fn(line) { style_white(line, color) },
+    session~,
   )
-  tui_ask_confirm(
-    render_state,
-    "Are you sure you want to release the " +
-    style_red("first major version", color) +
-    " of " +
-    style_blue(display_name, color) +
-    "?",
-    initial_value=true,
-    with_guide=true,
-    color~,
-  )
+  match
+    @clack.confirm(
+      "Are you sure you want to release the " +
+      style_red("first major version", color) +
+      " of " +
+      style_blue(display_name, color) +
+      "?",
+      initial_value=true,
+      session~,
+    ) {
+    Submitted(v) => Some(v)
+    Cancelled | StepBack => {
+      @clack.cancel(session~)
+      None
+    }
+  }
 }
 
 ///|
-/// Interactive TUI for `moonset add` replicating `@changesets/cli` v3.0.3 (`@clack/prompts`).
+fn package_option_hint(unit : @model.ReleaseUnit, is_mixed : Bool) -> String? {
+  let tags : Array[String] = []
+  if unit.visibility == @model.Private {
+    tags.push("private")
+  }
+  if is_mixed && !unit.publish {
+    tags.push("no-publish")
+  }
+  if tags.is_empty() {
+    None
+  } else {
+    Some(tags.join(", "))
+  }
+}
+
+///|
+/// Interactive TUI for `moonset add` powered by `unmbt/clack` (`@clack/prompts` parity).
 async fn interactive_add(
   options : Options,
   loaded : @workspace.LoadedWorkspace,
 ) -> Int32 {
-  let color = terminal_color_enabled(options.no_color, false)
+  let session = build_clack_session(options.no_color, with_guide=true)
+  interactive_add_with_session(options, loaded, session)
+}
+
+///|
+async fn interactive_add_with_session(
+  options : Options,
+  loaded : @workspace.LoadedWorkspace,
+  session : @clack.Session,
+  has_editor? : Bool,
+) -> Int32 {
+  let color = session.styler.enabled()
   let ignored_ids = @engine.resolve_ignored_units(
     loaded.snapshot.config,
     loaded.snapshot.units,
@@ -340,77 +599,62 @@ async fn interactive_add(
     }
   })
   let versions = ordered_units.map(u => u.version.unwrap_or("0.0.0"))
-  let pkg_select_labels = ordered_units.mapi((i, u) => {
-    let mut label = display_names[i]
-    if u.visibility == @model.Private {
-      label = label + " (private)"
-    }
-    if is_mixed && !u.publish {
-      label = label + " [no-publish]"
-    }
-    label
-  })
   let pkg_ver_labels = ordered_units.mapi((i, _) => {
     style_bold(display_names[i], color) + "@" + style_bold(versions[i], color)
   })
   let pkg_ver_plain = ordered_units.mapi((i, _) => {
     display_names[i] + "@" + versions[i]
   })
-  let has_editor = parse_editor_command() is Some(_)
-  let render_state = TuiRenderState::new()
+  let editor_available = match has_editor {
+    Some(v) => v
+    None => parse_editor_command() is Some(_)
+  }
 
-  tui_print_static(
-    render_state,
-    render_clack_intro(
-      "🌙 moonset v" + cli_version(),
-      with_guide=true,
-      color~,
-    ),
-  )
-
-  tui_begin(render_state)
-  defer tui_cleanup(render_state)
+  @clack.intro("🌙 moonset v" + cli_version(), session~)
 
   let chosen_indices : Array[Int32] = if ordered_units.length() == 1 {
     [0]
   } else {
-    let changed_indices : Array[Int32] = []
-    let unchanged_indices : Array[Int32] = []
+    let changed_opts : Array[@clack.SelectOption[Int32]] = []
+    let unchanged_opts : Array[@clack.SelectOption[Int32]] = []
     for i, changed in changed_flags {
+      let opt = @clack.SelectOption(
+        i,
+        display_names[i],
+        hint?=package_option_hint(ordered_units[i], is_mixed),
+      )
       if changed {
-        changed_indices.push(i)
+        changed_opts.push(opt)
       } else {
-        unchanged_indices.push(i)
+        unchanged_opts.push(opt)
       }
     }
-    let groups : Array[(String, Array[Int32])] = []
-    if !changed_indices.is_empty() {
-      groups.push(("changed packages", changed_indices))
+    let groups : Array[@clack.GroupOption[Int32]] = []
+    if !changed_opts.is_empty() {
+      groups.push(@clack.GroupOption("changed packages", changed_opts))
     }
-    if !unchanged_indices.is_empty() {
-      groups.push(("unchanged packages", unchanged_indices))
+    if !unchanged_opts.is_empty() {
+      groups.push(@clack.GroupOption("unchanged packages", unchanged_opts))
     }
     match
-      tui_ask_group_multiselect(
-        render_state,
+      @clack.group_multiselect(
         "Which packages were affected by the changes you made?",
         groups,
-        pkg_select_labels,
-        submitted_names=display_names,
         required=true,
-        with_guide=true,
-        color~,
+        session~,
       ) {
-      Some(indices) => {
+      Submitted(indices) => {
         let sorted = indices.copy()
         sorted.sort_by((a, b) => display_names[a].compare(display_names[b]))
         sorted
       }
-      None => return 130
+      Cancelled | StepBack => {
+        @clack.cancel(session~)
+        return 130
+      }
     }
   }
   if chosen_indices.is_empty() {
-    tui_clear_frame(render_state)
     return 2
   }
 
@@ -418,42 +662,53 @@ async fn interactive_add(
   let selected_display : Array[(String, @model.Bump)] = []
 
   if ordered_units.length() == 1 {
-    let bump_choices = [
-      "patch " + style_semver_hint("patch", color),
-      "minor " + style_semver_hint("minor", color),
-      "major " + style_semver_hint("major", color),
+    let bump_options : Array[@clack.SelectOption[@model.Bump]] = [
+      @clack.SelectOption(
+        @model.Patch,
+        "patch",
+        hint=style_semver_hint_inner("patch", color),
+      ),
+      @clack.SelectOption(
+        @model.Minor,
+        "minor",
+        hint=style_semver_hint_inner("minor", color),
+      ),
+      @clack.SelectOption(
+        @model.Major,
+        "major",
+        hint=style_semver_hint_inner("major", color),
+      ),
     ]
-    let bump_submitted = ["patch", "minor", "major"]
-    let mut cursor : Int32 = 0
+    let mut initial_index : Int32 = 0
     let mut chosen_bump : @model.Bump? = None
     while chosen_bump is None {
       match
-        tui_ask_select(
-          render_state,
+        @clack.select(
           "What kind of change is this for " +
           style_blue(display_names[0], color) +
           "? " +
           style_gray("(current version is " + versions[0] + ")", color),
-          bump_choices,
-          submitted_labels=bump_submitted,
-          initial_cursor=cursor,
-          with_guide=true,
-          color~,
+          bump_options,
+          initial_index~,
+          show_instructions=false,
+          session~,
         ) {
-        None => return 130
-        Some(picked) => {
-          cursor = picked
-          let candidate = match picked {
-            0 => @model.Patch
-            1 => @model.Minor
-            _ => @model.Major
+        Cancelled | StepBack => {
+          @clack.cancel(session~)
+          return 130
+        }
+        Submitted(candidate) => {
+          initial_index = match candidate {
+            @model.Patch => 0
+            @model.Minor => 1
+            @model.Major => 2
+            @model.None => 0
           }
           if candidate == @model.Major && is_pre_one_zero_version(versions[0]) {
-            match
-              confirm_first_major_release(render_state, display_names[0], color) {
+            match confirm_first_major_release(session, display_names[0]) {
               None => return 130
               Some(true) => chosen_bump = Some(@model.Major)
-              Some(false) => cursor = 0
+              Some(false) => initial_index = 0
             }
           } else {
             chosen_bump = Some(candidate)
@@ -469,9 +724,9 @@ async fn interactive_add(
     let major_indices : Array[Int32] = []
     let minor_indices : Array[Int32] = []
 
+    let major_opts = remaining.map(i => @clack.SelectOption(i, pkg_ver_plain[i]))
     match
-      tui_ask_group_multiselect(
-        render_state,
+      @clack.group_multiselect(
         style_bold(
           "Which packages should have a " +
           style_red("major", color) +
@@ -480,23 +735,18 @@ async fn interactive_add(
           " bump?",
           color,
         ),
-        [("all packages", remaining)],
-        pkg_ver_labels,
-        submitted_names=pkg_ver_plain,
+        [@clack.GroupOption("all packages", major_opts)],
         required=false,
-        with_guide=true,
-        color~,
+        session~,
       ) {
-      None => return 130
-      Some(major_selected) =>
+      Cancelled | StepBack => {
+        @clack.cancel(session~)
+        return 130
+      }
+      Submitted(major_selected) =>
         for index in major_selected {
           let approved = if is_pre_one_zero_version(versions[index]) {
-            match
-              confirm_first_major_release(
-                render_state,
-                display_names[index],
-                color,
-              ) {
+            match confirm_first_major_release(session, display_names[index]) {
               None => return 130
               Some(ok) => ok
             }
@@ -511,9 +761,11 @@ async fn interactive_add(
     remaining = remaining.filter(index => !major_indices.contains(index))
 
     if !remaining.is_empty() {
+      let minor_opts = remaining.map(i => {
+        @clack.SelectOption(i, pkg_ver_plain[i])
+      })
       match
-        tui_ask_group_multiselect(
-          render_state,
+        @clack.group_multiselect(
           style_bold(
             "Which packages should have a " +
             style_green("minor", color) +
@@ -522,15 +774,15 @@ async fn interactive_add(
             " bump?",
             color,
           ),
-          [("all packages", remaining)],
-          pkg_ver_labels,
-          submitted_names=pkg_ver_plain,
+          [@clack.GroupOption("all packages", minor_opts)],
           required=false,
-          with_guide=true,
-          color~,
+          session~,
         ) {
-        None => return 130
-        Some(minor_selected) =>
+        Cancelled | StepBack => {
+          @clack.cancel(session~)
+          return 130
+        }
+        Submitted(minor_selected) =>
           for index in minor_selected {
             minor_indices.push(index)
           }
@@ -540,21 +792,14 @@ async fn interactive_add(
 
     if !remaining.is_empty() {
       let patch_list = remaining.map(i => pkg_ver_labels[i]).join(", ")
-      tui_print_static(
-        render_state,
-        render_clack_log(
-          "info",
-          [
-            "The following packages will be " +
-            style_blue("patch", color) +
-            " " +
-            style_semver_hint("patch", color) +
-            " bumped:",
-            style_gray(patch_list, color),
-          ],
-          with_guide=true,
-          color~,
-        ),
+      @clack.log_info(
+        "The following packages will be " +
+        style_blue("patch", color) +
+        " " +
+        style_semver_hint("patch", color) +
+        " bumped:\n" +
+        style_gray(patch_list, color),
+        session~,
       )
     }
 
@@ -571,94 +816,40 @@ async fn interactive_add(
   let final_summary = match options.summary {
     Some(pre_summary) if pre_summary.trim() != "" =>
       pre_summary.trim().to_owned()
-    _ => {
-      let mut summary_text = ""
-      let placeholder = if has_editor {
-        "  (submit nothing to open an external editor)"
-      } else {
-        ""
-      }
+    _ =>
       match
-        tui_ask_text(
-          render_state,
+        ask_summary_text(
+          session,
           "Please enter a summary for this change (this will be in the changelogs).",
-          placeholder~,
-          not_empty=!has_editor,
-          allow_ctrl_e=has_editor,
-          allow_empty_submit=has_editor,
-          with_guide=true,
-          color~,
+          has_editor=editor_available,
         ) {
-        TextCancelled => return 130
-        TextOpenEditor(draft) =>
-          match edit_summary_in_editor(draft, render_state) {
-            EditorResult(edited) => summary_text = edited
+        SummaryCancelled => return 130
+        SummarySubmitted(entered) => entered.trim().to_owned()
+        SummaryOpenEditor(draft) =>
+          match edit_summary_in_editor(draft) {
+            EditorResult(edited) => edited
             EditorEmpty =>
               match
-                tui_ask_text(
-                  render_state,
-                  "Did not find a summary in the edited file. Please enter one:",
-                  not_empty=true,
-                  with_guide=true,
-                  color~,
+                ask_required_summary(
+                  session, "Did not find a summary in the edited file. Please enter one:",
                 ) {
-                TextSubmitted(s) => summary_text = s.trim().to_owned()
-                _ => return 130
+                Some(s) => s
+                None => return 130
               }
             EditorError =>
               match
-                tui_ask_text(
-                  render_state,
+                ask_required_summary(
+                  session,
                   style_red(
                     "An error happened using external editor. Please type your summary here:",
                     color,
                   ),
-                  not_empty=true,
-                  with_guide=true,
-                  color~,
                 ) {
-                TextSubmitted(s) => summary_text = s.trim().to_owned()
-                _ => return 130
+                Some(s) => s
+                None => return 130
               }
           }
-        TextSubmitted(entered) =>
-          if entered.trim() != "" {
-            summary_text = entered.trim().to_owned()
-          } else {
-            match edit_summary_in_editor("", render_state) {
-              EditorResult(edited) => summary_text = edited
-              EditorEmpty =>
-                match
-                  tui_ask_text(
-                    render_state,
-                    "Did not find a summary in the edited file. Please enter one:",
-                    not_empty=true,
-                    with_guide=true,
-                    color~,
-                  ) {
-                  TextSubmitted(s) => summary_text = s.trim().to_owned()
-                  _ => return 130
-                }
-              EditorError =>
-                match
-                  tui_ask_text(
-                    render_state,
-                    style_red(
-                      "An error happened using external editor. Please type your summary here:",
-                      color,
-                    ),
-                    not_empty=true,
-                    with_guide=true,
-                    color~,
-                  ) {
-                  TextSubmitted(s) => summary_text = s.trim().to_owned()
-                  _ => return 130
-                }
-            }
-          }
       }
-      summary_text
-    }
   }
 
   let major_names : Array[String] = []
@@ -673,36 +864,33 @@ async fn interactive_add(
       @model.None => ()
     }
   }
-  tui_print_static(
-    render_state,
-    render_changeset_summary(
-      major=major_names,
-      minor=minor_names,
-      patch=patch_names,
-      with_guide=true,
-      color~,
-    ),
-  )
-  if ordered_units.length() > 1 {
-    tui_print_static(
-      render_state,
-      render_note_box(
-        "NOTE",
-        [
-          "All packages that depend on these whose required versions will be incompatible will also be " +
-          style_blue("patch", color) +
-          " bumped when this changeset is applied.",
-        ],
-        with_guide=true,
-        columns=tty_cols(),
-        color~,
-      ),
+  let summary_lines = [style_bold("Summary of changesets:", color)]
+  if !major_names.is_empty() {
+    summary_lines.push(
+      style_bump("major", color) + ":  " + major_names.join(", "),
     )
   }
+  if !minor_names.is_empty() {
+    summary_lines.push(
+      style_bump("minor", color) + ":  " + minor_names.join(", "),
+    )
+  }
+  if !patch_names.is_empty() {
+    summary_lines.push(
+      style_bump("patch", color) + ":  " + patch_names.join(", "),
+    )
+  }
+  @clack.log_success(summary_lines.join("\n"), session~)
 
-  // Restore cooked terminal mode & cursor BEFORE file I/O, external formatters,
-  // or git commit hooks run.
-  tui_cleanup(render_state)
+  if ordered_units.length() > 1 {
+    @clack.note(
+      "NOTE",
+      "All packages that depend on these whose required versions will be incompatible will also be " +
+      style_blue("patch", color) +
+      " bumped when this changeset is applied.",
+      session~,
+    )
+  }
 
   let text = @engine.format_changeset(@model.ChangesetDraft::{
     releases: selected,
@@ -744,20 +932,14 @@ async fn interactive_add(
   if !options.quiet {
     let has_major = !major_names.is_empty()
     if has_major {
-      tui_print_static(
-        render_state,
-        render_note_box(
-          "IMPORTANT",
-          [
-            "This Changeset includes a major change and we STRONGLY recommend adding more information to the changeset:",
-            "  WHAT the breaking change is", "  WHY the change was made", "  HOW a consumer should update their code",
-          ],
-          title_yellow=true,
-          body_white=true,
-          with_guide=true,
-          columns=tty_cols(),
-          color~,
-        ),
+      @clack.note(
+        style_yellow("IMPORTANT", color),
+        "This Changeset includes a major change and we STRONGLY recommend adding more information to the changeset:\n" +
+        "  WHAT the breaking change is\n" +
+        "  WHY the change was made\n" +
+        "  HOW a consumer should update their code",
+        format=fn(line) { style_white(line, color) },
+        session~,
       )
     }
     let rel_from_cwd = @path.Path(written)
@@ -782,16 +964,7 @@ async fn interactive_add(
       )
     }
     final_lines.push(style_blue(rel_from_cwd, color))
-    tui_print_static(
-      render_state,
-      render_clack_log(
-        "success",
-        final_lines,
-        with_guide=true,
-        trailing_bar=false,
-        color~,
-      ),
-    )
+    @clack.log_success(final_lines.join("\n"), session~)
   }
   0
 }

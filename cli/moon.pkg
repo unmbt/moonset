@@ -1,6 +1,8 @@
 import {
   "moonbitlang/core/json",
   "unmbt/cac",
+  "unmbt/clack",
+  "unmbt/clack/core",
   "unmbt/moonset/model",
   "unmbt/moonset/engine",
   "unmbt/moonset/workspace",
@@ -15,6 +17,10 @@ import {
   "moonbitlang/core/path",
 }
 
+import {
+  "moonbitlang/core/async",
+} for "wbtest"
+
 supported_targets = "native"
 
 options(
@@ -24,7 +30,6 @@ options(
     "moonbitlang/core/async/process",
     "moonbitlang/core/async/stdio",
   ],
-  "native-stub": [ "tty_native.c" ],
 )
 
 rule(

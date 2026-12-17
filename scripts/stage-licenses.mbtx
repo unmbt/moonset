@@ -168,6 +168,15 @@ async fn main {
       (".mooncakes/mizchi/semver/LICENSE", "mizchi-semver-Apache-2.0.txt"),
       (".mooncakes/unmbt/moon-manifest/LICENSE", "unmbt-moon-manifest-MIT.txt"),
       (".mooncakes/unmbt/cac/LICENSE", "unmbt-cac-MIT.txt"),
+      (".mooncakes/unmbt/clack/LICENSE", "unmbt-clack-MIT.txt"),
+      (
+        ".mooncakes/unmbt/clack/THIRD_PARTY_NOTICES.md",
+        "unmbt-clack-THIRD_PARTY_NOTICES.md",
+      ),
+      (
+        ".mooncakes/unmbt/clack/third_party/clack-MIT.txt",
+        "bombshell-clack-MIT.txt",
+      ),
       (root + "/lib/core/LICENSE", "MoonBit-core-LICENSE.txt"),
       (root + "/lib/core/NOTICE", "MoonBit-core-NOTICE.txt"),
       (root + "/lib/core/moon.mod", "MoonBit-core-version.txt"),
@@ -200,7 +209,7 @@ async fn main {
   for
     manifest in [
       ".mooncakes/mizchi/semver/moon.mod", ".mooncakes/unmbt/moon-manifest/moon.mod",
-      ".mooncakes/unmbt/cac/moon.mod", ".mooncakes/moonbitlang/moon_config/moon.mod",
+      ".mooncakes/unmbt/cac/moon.mod", ".mooncakes/unmbt/clack/moon.mod", ".mooncakes/moonbitlang/moon_config/moon.mod",
       ".mooncakes/moonbitlang/lexer/moon.mod",
     ] {
     if !@fs.exists(manifest) {

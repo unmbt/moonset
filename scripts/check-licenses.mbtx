@@ -14,8 +14,10 @@ import {
 let required : Array[String] = [
   "project-MIT.txt", "THIRD_PARTY_NOTICES.md", "FIXED-PROVENANCE.md", "Apache-2.0.txt",
   "simdutf-MIT.txt", "mizchi-semver-Apache-2.0.txt", "unmbt-moon-manifest-MIT.txt",
-  "unmbt-cac-MIT.txt", "MoonBit-core-LICENSE.txt", "MoonBit-core-NOTICE.txt", "MoonBit-core-version.txt",
-  "MoonBit-runtime-NOTICE.txt", "libbacktrace-BSD.txt", "BUILD-PROVENANCE.txt",
+  "unmbt-cac-MIT.txt", "unmbt-clack-MIT.txt", "unmbt-clack-THIRD_PARTY_NOTICES.md",
+  "bombshell-clack-MIT.txt", "MoonBit-core-LICENSE.txt", "MoonBit-core-NOTICE.txt",
+  "MoonBit-core-version.txt", "MoonBit-runtime-NOTICE.txt", "libbacktrace-BSD.txt",
+  "BUILD-PROVENANCE.txt",
 ]
 
 ///|
@@ -45,8 +47,8 @@ async fn check_source(root : String) -> Unit {
   let notices = @fs.read_text(root + "/THIRD_PARTY_NOTICES.md")
   for
     component in [
-      "mizchi/semver", "unmbt/moon-manifest", "unmbt/cac", "moonbitlang/moon_config",
-      "moonbitlang/lexer", "simdutf", "libbacktrace",
+      "mizchi/semver", "unmbt/moon-manifest", "unmbt/cac", "unmbt/clack", "bombshell-dev/clack",
+      "moonbitlang/moon_config", "moonbitlang/lexer", "simdutf", "libbacktrace",
     ] {
     if !notices.contains(component) {
       fail("THIRD_PARTY_NOTICES.md is missing component: " + component)
@@ -81,6 +83,11 @@ async fn check_bundle(root : String) -> Unit {
   let core_notice = @fs.read_text(root + "/MoonBit-core-NOTICE.txt")
   if !core_notice.contains("International Digital Economy Academy") {
     fail("MoonBit-core-NOTICE.txt missing expected attribution")
+  }
+  let bombshell_mit = @fs.read_text(root + "/bombshell-clack-MIT.txt")
+  if !bombshell_mit.contains("Bombshell") ||
+    !bombshell_mit.contains("MIT License") {
+    fail("bombshell-clack-MIT.txt missing expected attribution")
   }
 }
 
@@ -144,7 +151,8 @@ async test "missing or empty required notices fail" {
   require_files(root, required)
   for
     name in [
-      "Apache-2.0.txt", "mizchi-semver-Apache-2.0.txt", "MoonBit-core-NOTICE.txt",
+      "Apache-2.0.txt", "mizchi-semver-Apache-2.0.txt", "unmbt-clack-MIT.txt", "bombshell-clack-MIT.txt",
+      "MoonBit-core-NOTICE.txt",
     ] {
     @fs.remove(root + "/" + name)
     assert_true(

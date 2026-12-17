@@ -17,22 +17,23 @@ fn should_enable_color(
   no_color_env~ : String?,
   term_env~ : String?,
 ) -> Bool {
-  if !is_tty || no_color_flag {
+  if no_color_flag {
     return false
   }
-  if no_color_env is Some(v) && v != "" {
-    return false
-  }
-  if term_env is Some(t) && t.trim().to_lower() == "dumb" {
-    return false
-  }
-  true
+  @clack.detect_color_level(is_tty~, env_lookup=fn(name) {
+    match name {
+      "NO_COLOR" => no_color_env
+      "TERM" => term_env
+      _ => None
+    }
+  }) !=
+  None
 }
 
 ///|
 fn terminal_color_enabled(no_color : Bool, stderr_stream : Bool) -> Bool {
   should_enable_color(
-    is_tty=tty_enable_color(stderr_stream),
+    is_tty=@clack.enable_ansi_output(stderr=stderr_stream),
     no_color_flag=no_color,
     no_color_env=@env.get_env_var("NO_COLOR"),
     term_env=@env.get_env_var("TERM"),
@@ -40,121 +41,116 @@ fn terminal_color_enabled(no_color : Bool, stderr_stream : Bool) -> Bool {
 }
 
 ///|
-fn style_text(text : String, sgr : String, enabled : Bool) -> String {
-  if enabled && text != "" {
-    let nested = text.replace_all(
-      old=ANSI_RESET,
-      new=ANSI_RESET + "\u{001b}[\{sgr}m",
-    )
-    "\u{001b}[\{sgr}m" + nested + ANSI_RESET
-  } else {
-    text
-  }
+fn cli_styler(enabled : Bool) -> @clack.Styler {
+  @clack.Styler(level=if enabled { Ansi16 } else { None })
 }
 
 ///|
 fn style_title(text : String, enabled : Bool) -> String {
-  style_text(text, "1;36", enabled)
+  let s = cli_styler(enabled)
+  s.bold(s.cyan(text))
 }
 
 ///|
 fn style_success(text : String, enabled : Bool) -> String {
-  style_text(text, "32;1", enabled)
+  let s = cli_styler(enabled)
+  s.bold(s.green(text))
 }
 
 ///|
 fn style_error(text : String, enabled : Bool) -> String {
-  style_text(text, "31;1", enabled)
+  let s = cli_styler(enabled)
+  s.bold(s.red(text))
 }
 
 ///|
 fn style_warn(text : String, enabled : Bool) -> String {
-  style_text(text, "33;1", enabled)
+  let s = cli_styler(enabled)
+  s.bold(s.yellow(text))
 }
 
 ///|
 fn style_warn_soft(text : String, enabled : Bool) -> String {
-  style_text(text, "33", enabled)
+  cli_styler(enabled).yellow(text)
 }
 
 ///|
 fn style_pkg(text : String, enabled : Bool) -> String {
-  style_text(text, "1;34", enabled)
+  let s = cli_styler(enabled)
+  s.bold(s.blue(text))
 }
 
 ///|
 fn style_dim(text : String, enabled : Bool) -> String {
-  style_text(text, "2", enabled)
+  cli_styler(enabled).dim(text)
 }
 
 ///|
 fn style_accent(text : String, enabled : Bool) -> String {
-  style_text(text, "36", enabled)
+  cli_styler(enabled).cyan(text)
 }
 
 ///|
 fn style_kind(text : String, enabled : Bool) -> String {
-  style_text(text, "35", enabled)
+  cli_styler(enabled).magenta(text)
 }
 
 ///|
 fn style_bump(bump : String, enabled : Bool) -> String {
-  let tone = match bump {
-    "major" => "31;1"
-    "minor" => "32;1"
-    "patch" => "34;1"
-    _ => "0"
-  }
-  if tone == "0" {
-    bump
-  } else {
-    style_text(bump, tone, enabled)
+  let s = cli_styler(enabled)
+  match bump {
+    "major" => s.bold(s.red(bump))
+    "minor" => s.bold(s.green(bump))
+    "patch" => s.bold(s.blue(bump))
+    _ => bump
   }
 }
 
 ///|
 fn style_bold(text : String, enabled : Bool) -> String {
-  style_text(text, "1", enabled)
+  cli_styler(enabled).bold(text)
 }
 
 ///|
 fn style_gray(text : String, enabled : Bool) -> String {
-  style_text(text, "90", enabled)
-}
-
-///|
-fn style_cyan(text : String, enabled : Bool) -> String {
-  style_text(text, "36", enabled)
+  cli_styler(enabled).gray(text)
 }
 
 ///|
 fn style_green(text : String, enabled : Bool) -> String {
-  style_text(text, "32", enabled)
+  cli_styler(enabled).green(text)
 }
 
 ///|
 fn style_red(text : String, enabled : Bool) -> String {
-  style_text(text, "31", enabled)
+  cli_styler(enabled).red(text)
 }
 
 ///|
 fn style_blue(text : String, enabled : Bool) -> String {
-  style_text(text, "34", enabled)
+  cli_styler(enabled).blue(text)
 }
 
 ///|
 fn style_yellow(text : String, enabled : Bool) -> String {
-  style_text(text, "33", enabled)
+  cli_styler(enabled).yellow(text)
 }
 
 ///|
 fn style_white(text : String, enabled : Bool) -> String {
-  style_text(text, "37", enabled)
+  cli_styler(enabled).white(text)
 }
 
 ///|
-fn style_inverse(text : String, enabled : Bool) -> String {
-  style_text(text, "7", enabled)
+/// Render `@changesets/cli` colored `X.X.X` bump hints without surrounding parens
+/// (suitable for `@clack.SelectOption(..., hint=...)`).
+fn style_semver_hint_inner(kind : String, enabled : Bool) -> String {
+  match kind {
+    "major" => style_red("X", enabled) + ".X.X"
+    "minor" => "X." + style_green("X", enabled) + ".X"
+    "patch" => "X.X." + style_blue("X", enabled)
+    _ => ""
+  }
 }
 
 ///|
@@ -210,7 +206,7 @@ fn is_non_interactive() -> Bool {
     v != "0" {
     return true
   }
-  !tty_is_tty()
+  !@clack.Session().is_interactive()
 }
 
 ///|

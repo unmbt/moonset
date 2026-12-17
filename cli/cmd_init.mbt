@@ -89,16 +89,19 @@ async fn interactive_init(
   config_path : String,
   dir : String,
 ) -> Int32 {
-  let color = terminal_color_enabled(options.no_color, false)
-  let render_state = TuiRenderState::new()
-  tui_print_static(
-    render_state,
-    render_clack_intro(
-      "🌙 moonset v" + cli_version(),
-      with_guide=false,
-      color~,
-    ),
-  )
+  let session = build_clack_session(options.no_color, with_guide=false)
+  interactive_init_with_session(options, config_path, dir, session)
+}
+
+///|
+async fn interactive_init_with_session(
+  options : Options,
+  config_path : String,
+  dir : String,
+  session : @clack.Session,
+) -> Int32 {
+  let color = session.styler.enabled()
+  @clack.intro("🌙 moonset v" + cli_version(), session~)
   let state_ignore = resolve_cli_path(options.cwd, ".moonset/.gitignore")
   if @fs.exists(config_path) && !options.force {
     ignore(
@@ -108,104 +111,96 @@ async fn interactive_init(
         false,
       ),
     )
-    tui_print_static(
-      render_state,
-      render_clack_log(
-        "success",
-        [
-          style_green("Changesets", color) + " has already been initialized.",
-          "Changeset commands can be run with no problems.",
-        ],
-        with_guide=false,
-        trailing_bar=false,
-        color~,
-      ),
+    @clack.log_success(
+      style_green("Changesets", color) +
+      " has already been initialized.\nChangeset commands can be run with no problems.",
+      session~,
     )
     return 0
   }
-  tui_print_static(
-    render_state,
-    render_clack_log(
-      "info",
-      [
-        "A new " +
-        style_blue("Changeset", color) +
-        " configuration is being initialized...",
-      ],
-      with_guide=false,
-      trailing_bar=true,
-      color~,
-    ),
+  @clack.log_info(
+    "A new " +
+    style_blue("Changeset", color) +
+    " configuration is being initialized...",
+    session~,
   )
 
-  tui_begin(render_state)
-  defer tui_cleanup(render_state)
-
   let use_github = match
-    tui_ask_confirm(
-      render_state,
+    @clack.confirm(
       "Should the GitHub integration be used for changelogs?",
       initial_value=false,
-      with_guide=false,
-      color~,
+      session~,
     ) {
-    Some(v) => v
-    None => return 130
+    Submitted(v) => v
+    Cancelled | StepBack => {
+      @clack.cancel(session~)
+      return 130
+    }
   }
   let github_repo = if use_github {
     match
-      tui_ask_text(
-        render_state,
+      @clack.text(
         "What is the GitHub repository? (e.g. org/repo)",
         placeholder="org/repo",
-        not_empty=true,
-        with_guide=false,
-        color~,
+        validate=fn(s) {
+          if s.trim() == "" {
+            Some("Can't be empty.")
+          } else {
+            None
+          }
+        },
+        session~,
       ) {
-      TextSubmitted(repo) => repo
-      _ => return 130
+      Submitted(repo) => repo
+      Cancelled | StepBack => {
+        @clack.cancel(session~)
+        return 130
+      }
     }
   } else {
     ""
   }
   let auto_commit = match
-    tui_ask_confirm(
-      render_state,
+    @clack.confirm(
       "Should changeset files and version bumps be automatically committed?",
       initial_value=false,
-      with_guide=false,
-      color~,
+      session~,
     ) {
-    Some(v) => v
-    None => return 130
+    Submitted(v) => v
+    Cancelled | StepBack => {
+      @clack.cancel(session~)
+      return 130
+    }
   }
-  let access_idx = match
-    tui_ask_select(
-      render_state,
+  let access = match
+    @clack.select(
       "Should packages be published publicly or privately by default?",
-      ["Private", "Public"],
-      with_guide=false,
-      color~,
+      [
+        @clack.SelectOption("restricted", "Private"),
+        @clack.SelectOption("public", "Public"),
+      ],
+      session~,
     ) {
-    Some(i) => i
-    None => return 130
+    Submitted(v) => v
+    Cancelled | StepBack => {
+      @clack.cancel(session~)
+      return 130
+    }
   }
-  let access = if access_idx == 0 { "restricted" } else { "public" }
   let detected_branch = detect_default_branch(options.cwd)
   let base_branch = match
-    tui_ask_text(
-      render_state,
+    @clack.text(
       "Which base branch should be used?",
       placeholder=detected_branch,
       default_value=detected_branch,
-      with_guide=false,
-      color~,
+      session~,
     ) {
-    TextSubmitted(branch) => branch
-    _ => return 130
+    Submitted(branch) => branch
+    Cancelled | StepBack => {
+      @clack.cancel(session~)
+      return 130
+    }
   }
-
-  tui_cleanup(render_state)
 
   let config_json = build_init_config_json({
     use_github,
@@ -230,28 +225,17 @@ async fn interactive_init(
   } else {
     folder_rel
   }
-  tui_print_static(
-    render_state,
-    render_clack_log(
-      "success",
-      [
-        "",
-        style_green("Changesets", color) + " initialization is complete.",
-        "The " +
-        style_blue(folder_label, color) +
-        " folder has been updated with:",
-        "- " +
-        style_blue("config.json", color) +
-        " (customized based on the provided preferences)",
-        "- " +
-        style_blue("README.md", color) +
-        " (a quick guide for using changesets)",
-      ],
-      with_guide=false,
-      trailing_bar=false,
-      color~,
-    ),
-  )
+  let done_msg = [
+    style_green("Changesets", color) + " initialization is complete.",
+    "The " + style_blue(folder_label, color) + " folder has been updated with:",
+    "- " +
+    style_blue("config.json", color) +
+    " (customized based on the provided preferences)",
+    "- " +
+    style_blue("README.md", color) +
+    " (a quick guide for using changesets)",
+  ].join("\n")
+  @clack.log_success(done_msg, session~)
   0
 }
 

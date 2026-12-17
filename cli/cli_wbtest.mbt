@@ -89,210 +89,256 @@ test "arguments parse pre tag, doctor, publish flags, and tag format without con
 }
 
 ///|
-test "TUI state reducers and deterministic clack views support group multiselect, confirm, select, text, and note boxes" {
-  let rows = [
-    GroupHeader("changed packages", [0]),
-    GroupItem(0),
-    GroupHeader("unchanged packages", [1]),
-    GroupItem(1),
-  ]
-  let labels = ["@cs-demo/ui", "@cs-demo/utils"]
-  let g0 = GroupMultiselectState::new(2)
-  // Required group multiselect rejects empty Enter with validation message
-  let g1 = reduce_group_multiselect(g0, rows, Enter, required=true)
-  assert_true(!g1.confirmed)
-  assert_true(g1.error != "")
-  // Optional stage allows empty Enter
-  let g_skip = reduce_group_multiselect(g0, rows, Enter, required=false)
-  assert_true(g_skip.confirmed)
-  // Space on GroupHeader("changed packages", [0]) toggles item 0 and clears error
-  let g2 = reduce_group_multiselect(g1, rows, Space, required=true)
-  assert_eq(g2.selected, [true, false])
-  assert_eq(g2.error, "")
-  // Navigate to item 1 and toggle it
-  let g3 = reduce_group_multiselect(g2, rows, Down, required=true)
-  let g4 = reduce_group_multiselect(g3, rows, Down, required=true)
-  let g5 = reduce_group_multiselect(g4, rows, Down, required=true)
-  let g6 = reduce_group_multiselect(g5, rows, Space, required=true)
-  assert_eq(g6.selected, [true, true])
-  let g7 = reduce_group_multiselect(g6, rows, Enter, required=true)
-  assert_true(g7.confirmed)
+async test "clack-backed interactive_init writes guideless config and handles cancellation" {
+  let root = @fs.tmpdir(prefix="moonset-clack-init-")
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
+  let config_path = @path.Path(root)
+    .join(@path.Path(".changeset/config.json"))
+    .to_string()
+  let dir = @path.Path(config_path).dirname().to_string()
+  let opts = { ..arguments(["init"]), cwd: root, no_color: true, }
 
-  let active_group_view = render_group_multiselect_prompt(
-    "Which packages were affected by the changes you made?", rows, labels, g2,
-  )
-  assert_true(active_group_view.contains("◆  Which packages were affected"))
-  assert_true(active_group_view.contains("◼ changed packages"))
-  assert_true(active_group_view.contains("◼ @cs-demo/ui"))
-  assert_true(active_group_view.contains("◻ @cs-demo/utils"))
-  assert_true(
-    active_group_view.contains(
-      "│  ↑/↓ to navigate • Space: select • Enter: confirm",
-    ),
-  )
-
-  // Colored group multiselect: tree guides (`│ ` / `└ `), active vs selected-dimming, and footer hints
-  let multi_rows = [
-    GroupHeader("unchanged packages", [0, 1, 2]),
-    GroupItem(0),
-    GroupItem(1),
-    GroupItem(2),
-  ]
-  let multi_labels = ["@pkg/a", "@pkg/b", "@pkg/c"]
-  // Cursor on group header: header bright, items have bright tree guides + cyan checkboxes + dimmed labels
-  let m0 = GroupMultiselectState::new(3)
-  let header_view = render_group_multiselect_prompt(
-    "Which packages were affected by the changes you made?",
-    multi_rows,
-    multi_labels,
-    m0,
-    color=true,
-  )
-  assert_true(
-    header_view.contains("\u{001b}[36m◻\u{001b}[0m unchanged packages"),
-  )
-  assert_true(
-    header_view.contains(
-      "│ \u{001b}[36m◻\u{001b}[0m \u{001b}[2m@pkg/a\u{001b}[0m",
-    ),
-  )
-  assert_true(
-    header_view.contains(
-      "└ \u{001b}[36m◻\u{001b}[0m \u{001b}[2m@pkg/c\u{001b}[0m",
-    ),
-  )
-  assert_true(
-    header_view.contains(
-      "\u{001b}[2m↑/↓\u{001b}[0m to navigate • \u{001b}[2mSpace:\u{001b}[0m select • \u{001b}[2mEnter:\u{001b}[0m confirm",
-    ),
-  )
-  // Select @pkg/a then move cursor down to @pkg/b: @pkg/a keeps green ◼ but text dims; only @pkg/b stays bright
-  let m1 = reduce_group_multiselect(m0, multi_rows, Down, required=true)
-  let m2 = reduce_group_multiselect(m1, multi_rows, Space, required=true)
-  let m3 = reduce_group_multiselect(m2, multi_rows, Down, required=true)
-  let moved_view = render_group_multiselect_prompt(
-    "Which packages were affected by the changes you made?",
-    multi_rows,
-    multi_labels,
-    m3,
-    color=true,
-  )
-  assert_true(
-    moved_view.contains(
-      "\u{001b}[2m│ \u{001b}[0m\u{001b}[32m◼\u{001b}[0m \u{001b}[2m@pkg/a\u{001b}[0m",
-    ),
-  )
-  assert_true(
-    moved_view.contains(
-      "\u{001b}[2m│ \u{001b}[0m\u{001b}[36m◻\u{001b}[0m @pkg/b",
-    ),
-  )
-  assert_true(!moved_view.contains("\u{001b}[2m@pkg/b\u{001b}[0m"))
-  assert_true(
-    moved_view.contains(
-      "\u{001b}[2m└ \u{001b}[0m\u{001b}[2m◻\u{001b}[0m \u{001b}[2m@pkg/c\u{001b}[0m",
-    ),
-  )
-  // Dimming/gray preserves outer SGR attribute across nested style_bold resets (for pkg@version labels & patch summary)
-  let bold_ver = style_bold("@pkg/a", true) + "@" + style_bold("1.0.0", true)
-  let dimmed_ver = style_dim(bold_ver, true)
-  assert_true(dimmed_ver.contains("\u{001b}[0m\u{001b}[2m@\u{001b}[1m1.0.0"))
-  let patch_line = style_gray(
-    bold_ver +
-    ", " +
-    style_bold("@pkg/b", true) +
-    "@" +
-    style_bold("0.1.0", true),
-    true,
-  )
-  assert_true(patch_line.contains("\u{001b}[0m\u{001b}[90m@\u{001b}[1m1.0.0"))
-  assert_true(patch_line.contains("\u{001b}[0m\u{001b}[90m, \u{001b}[1m@pkg/b"))
-  assert_true(patch_line.contains("\u{001b}[0m\u{001b}[90m@\u{001b}[1m0.1.0"))
-  let err_group_view = render_group_multiselect_prompt(
-    "Which packages were affected by the changes you made?", rows, labels, g1,
-  )
-  assert_true(err_group_view.contains("▲  Which packages were affected"))
-  assert_true(err_group_view.contains("Please select at least one option"))
-  let submitted_group_view = render_group_multiselect_prompt(
-    "Which packages were affected by the changes you made?",
-    rows,
-    labels,
-    g7,
-    submitted=true,
-    submitted_text="@cs-demo/ui, @cs-demo/utils",
-  )
-  assert_true(
-    submitted_group_view.contains("◇  Which packages were affected"),
-  )
-  assert_true(submitted_group_view.contains("│  @cs-demo/ui, @cs-demo/utils"))
-
-  // Confirm state machine (`init` default No, `0.x` major default Yes)
-  let c0 = ConfirmState::new(initial=false)
-  assert_true(!c0.value)
-  // Up/Down must not toggle horizontal Yes / No confirm prompts
-  assert_true(!reduce_confirm(c0, Up).value)
-  assert_true(!reduce_confirm(c0, Down).value)
-  let c1 = reduce_confirm(c0, Left)
-  assert_true(c1.value)
-  let c2 = reduce_confirm(c1, Char("n"))
-  assert_true(!c2.value)
-  let c3 = reduce_confirm(c2, Char("y"))
-  assert_true(c3.value)
-  let c4 = reduce_confirm(c3, Enter)
-  assert_true(c4.confirmed && c4.value)
-  let c_view = render_confirm_prompt(
-    "Should the GitHub integration be used for changelogs?",
-    c0,
+  // Cancel immediately at first confirm -> exit 130 with cancel message, no config written
+  let cancel_vt = @clack.VirtualTerminal([b"\x03"], tty=true)
+  let cancel_session = @clack.Session(
+    term=cancel_vt,
+    color_level=None,
     with_guide=false,
+    cancel_message="Canceled... 👋",
   )
-  assert_true(c_view.contains("○ Yes / ● No"))
-  assert_true(!c_view.contains("│"))
-
-  // Single-select bump choices
-  let (c_sel1, ok1, back1) = reduce_choice(2, 3, Up)
-  assert_eq(c_sel1, 1)
-  assert_true(!ok1 && !back1)
-  let (_, ok2, back2) = reduce_choice(c_sel1, 3, Left)
-  assert_true(!ok2 && !back2)
-  let sel_view = render_select_prompt(
-    "What kind of change is this for acme/app?",
-    ["patch (X.X.X)", "minor (X.X.X)", "major (X.X.X)"],
-    1,
+  let cancel_code = interactive_init_with_session(
+    opts, config_path, dir, cancel_session,
   )
-  assert_true(sel_view.contains("● minor (X.X.X)"))
-  assert_true(sel_view.contains("○ patch (X.X.X)"))
+  assert_eq(cancel_code, 130)
+  assert_true(cancel_vt.all_output().contains("Canceled... 👋"))
+  assert_true(!@fs.exists(config_path))
 
-  // Text prompt placeholder (`main`) and colored first-char inverse cursor
-  let empty_text = SummaryState::new()
-  let plain_branch = render_text_prompt(
-    "Which base branch should be used?",
-    empty_text,
-    placeholder="main",
+  // Full guideless flow: use_github=Yes ('y' submits immediately), repo="unmbt/demo", auto_commit=No (default Enter), access=Public (Down + Enter), base_branch="develop"
+  let vt = @clack.VirtualTerminal(
+    [b"y", b"unmbt/demo", b"\r", b"\r", b"\x1b[B", b"\r", b"develop", b"\r"],
+    tty=true,
+  )
+  let session = @clack.Session(
+    term=vt,
+    color_level=None,
     with_guide=false,
-    color=false,
+    cancel_message="Canceled... 👋",
   )
-  assert_true(plain_branch.contains("main"))
-  let colored_branch = render_text_prompt(
-    "Which base branch should be used?",
-    empty_text,
-    placeholder="main",
-    with_guide=false,
-    color=true,
-  )
-  assert_true(colored_branch.contains("\u{001b}[7mm\u{001b}[0m"))
-  assert_true(colored_branch.contains("\u{001b}[90main\u{001b}[0m"))
+  let code = interactive_init_with_session(opts, config_path, dir, session)
+  assert_eq(code, 0)
+  let out = vt.all_output()
+  assert_true(out.contains("moonset v"))
+  assert_true(out.contains("Changesets initialization is complete."))
+  assert_true(!out.contains("│"))
+  assert_true(!out.contains("┌"))
+  assert_true(!out.contains("└"))
+  assert_true(!vt.in_raw_mode())
+  let parsed = @engine.parse_config(@fs.read_text(config_path))
+  assert_eq(parsed.changelog.generator, "github")
+  assert_eq(parsed.github.repo, Some("unmbt/demo"))
+  assert_eq(parsed.commit.mode, @model.CommitMode::Never)
+  assert_eq(parsed.access, @model.Access::Public)
+  assert_eq(parsed.base_branch, "develop")
+}
 
-  let s1 = reduce_summary(SummaryState::new(), Char("h"))
-  let s2 = reduce_summary(s1, Char("i"))
-  let s3 = reduce_summary(s2, Backspace)
-  assert_eq(s3.text(), "h")
-  let cancel_block = render_clack_cancel("Question?", with_guide=true)
-  assert_true(cancel_block.contains("■  Question?"))
-  assert_true(cancel_block.contains("└  Canceled... 👋"))
-  let (c_home, _, _) = reduce_choice(2, 4, Home)
-  assert_eq(c_home, 0)
-  let (c_end, _, _) = reduce_choice(0, 4, End)
-  assert_eq(c_end, 3)
+///|
+async test "clack-backed interactive_add handles single-pkg 0.x major guard, multi-pkg staged bumps, and Ctrl+E editor handoff" {
+  // 1. Ctrl+E and empty-Enter editor handoff via PromptAdapter(TextModel)
+  let vt_ctrl_e = @clack.VirtualTerminal([b"draft text", b"\x05"], tty=true)
+  let s_ctrl_e = @clack.Session(
+    term=vt_ctrl_e,
+    color_level=None,
+    cancel_message="Canceled... 👋",
+  )
+  match ask_summary_text(s_ctrl_e, "Please enter a summary", has_editor=true) {
+    SummaryOpenEditor(draft) => assert_eq(draft, "draft text")
+    _ => fail("expected SummaryOpenEditor on Ctrl+E")
+  }
+  assert_true(!vt_ctrl_e.in_raw_mode())
+
+  let vt_empty = @clack.VirtualTerminal([b"\r"], tty=true)
+  let s_empty = @clack.Session(
+    term=vt_empty,
+    color_level=None,
+    cancel_message="Canceled... 👋",
+  )
+  match ask_summary_text(s_empty, "Please enter a summary", has_editor=true) {
+    SummaryOpenEditor(draft) => assert_eq(draft, "")
+    _ => fail("expected SummaryOpenEditor on empty Enter")
+  }
+
+  // 2. Single-package 0.x: select Major, decline first-major confirm, then pick Minor + summary
+  let single_root = @fs.tmpdir(prefix="moonset-clack-add-single-")
+  defer (@fs.remove(single_root, recursive=true) catch { _ => () })
+  @fs.mkdir(
+    @path.Path(single_root).join(@path.Path(".changeset")).to_string(),
+    recursive=true,
+    allow_existing=true,
+  )
+  let single_unit = @model.ReleaseUnit::{
+    id: "moonbit:acme/app",
+    native_name: "acme/app",
+    ecosystem: @model.MoonBit,
+    workspace_id: "main",
+    root: "",
+    manifest: "moon.mod",
+    version_path: "moon.mod",
+    version_field: "version",
+    version: Some("0.2.0"),
+    version_span: None,
+    visibility: @model.Public,
+    publish: true,
+    publish_config: None,
+    dependencies: [],
+  }
+  let single_loaded = @workspace.LoadedWorkspace::{
+    snapshot: @model.WorkspaceSnapshot::{
+      root: single_root,
+      workspaces: [],
+      units: [single_unit],
+      ownership: [],
+      unmanaged: [],
+      config: @model.Config::default(),
+      sources: {},
+      changed_files: ["src/lib.mbt"],
+      warnings: [],
+      git_head: None,
+    },
+    changesets: [],
+    pre: None,
+    changeset_directory: ".changeset",
+    changeset_commits: {},
+  }
+  let single_opts = {
+    ..arguments(["add", "--id", "single-minor", "--no-format", "--no-commit"]),
+    cwd: single_root,
+    no_color: true,
+  }
+  // Down x2 -> Major, Enter -> Confirm(default Yes) -> 'n' (declines & submits immediately) -> Down -> Minor, Enter -> summary + Enter
+  let vt_single = @clack.VirtualTerminal(
+    [b"\x1b[B", b"\x1b[B", b"\r", b"n", b"\x1b[B", b"\r", b"Add feature", b"\r"],
+    tty=true,
+  )
+  let s_single = @clack.Session(
+    term=vt_single,
+    color_level=None,
+    with_guide=true,
+    cancel_message="Canceled... 👋",
+  )
+  let single_code = interactive_add_with_session(
+    single_opts,
+    single_loaded,
+    s_single,
+    has_editor=false,
+  )
+  assert_eq(single_code, 0)
+  let single_out = vt_single.all_output()
+  assert_true(single_out.contains("IMPORTANT"))
+  assert_true(single_out.contains("Summary of changesets:"))
+  assert_true(single_out.contains("minor:  acme/app"))
+  let single_cs = @fs.read_text(
+    @path.Path(single_root)
+    .join(@path.Path(".changeset/single-minor.md"))
+    .to_string(),
+  )
+  assert_true(single_cs.contains("\"moonbit:acme/app\": minor"))
+  assert_true(single_cs.contains("Add feature"))
+
+  // 3. Multi-package staged flow: changed/unchanged groups -> skip major -> pick minor for first -> remaining auto patch
+  let multi_root = @fs.tmpdir(prefix="moonset-clack-add-multi-")
+  defer (@fs.remove(multi_root, recursive=true) catch { _ => () })
+  @fs.mkdir(
+    @path.Path(multi_root).join(@path.Path(".changeset")).to_string(),
+    recursive=true,
+    allow_existing=true,
+  )
+  let mk_unit = (name : String, dir : String, ver : String) => @model.ReleaseUnit::{
+    id: "moonbit:" + name,
+    native_name: name,
+    ecosystem: @model.MoonBit,
+    workspace_id: "main",
+    root: dir,
+    manifest: dir + "/moon.mod",
+    version_path: dir + "/moon.mod",
+    version_field: "version",
+    version: Some(ver),
+    version_span: None,
+    visibility: @model.Public,
+    publish: true,
+    publish_config: None,
+    dependencies: [],
+  }
+  let multi_loaded = @workspace.LoadedWorkspace::{
+    snapshot: @model.WorkspaceSnapshot::{
+      root: multi_root,
+      workspaces: [],
+      units: [
+        mk_unit("acme/core", "packages/core", "1.0.0"),
+        mk_unit("acme/utils", "packages/utils", "1.2.0"),
+      ],
+      ownership: [],
+      unmanaged: [],
+      config: @model.Config::default(),
+      sources: {},
+      changed_files: ["packages/core/lib.mbt"],
+      warnings: [],
+      git_head: None,
+    },
+    changesets: [],
+    pre: None,
+    changeset_directory: ".changeset",
+    changeset_commits: {},
+  }
+  let multi_opts = {
+    ..arguments(["add", "--id", "multi-stage", "--no-format", "--no-commit"]),
+    cwd: multi_root,
+    no_color: true,
+  }
+  // Step 1 (packages): 'a' selects all, Enter confirms
+  // Step 2 (major): Enter skips
+  // Step 3 (minor): Down (move from "all packages" header to acme/core@1.0.0), Space (select), Enter
+  // Step 4 (summary): "修复 中文摘要" + Enter
+  let vt_multi = @clack.VirtualTerminal(
+    [
+      b"a",
+      b"\r",
+      b"\r",
+      b"\x1b[B",
+      b" ",
+      b"\r",
+      @utf8.encode("修复 中文摘要"),
+      b"\r",
+    ],
+    tty=true,
+  )
+  let s_multi = @clack.Session(
+    term=vt_multi,
+    color_level=None,
+    with_guide=true,
+    cancel_message="Canceled... 👋",
+  )
+  let multi_code = interactive_add_with_session(
+    multi_opts,
+    multi_loaded,
+    s_multi,
+    has_editor=false,
+  )
+  assert_eq(multi_code, 0)
+  let multi_out = vt_multi.all_output()
+  assert_true(multi_out.contains("changed packages"))
+  assert_true(multi_out.contains("unchanged packages"))
+  assert_true(multi_out.contains("The following packages will be patch"))
+  assert_true(multi_out.contains("NOTE"))
+  assert_true(multi_out.contains("minor:  acme/core"))
+  assert_true(multi_out.contains("patch:  acme/utils"))
+  let multi_cs = @fs.read_text(
+    @path.Path(multi_root)
+    .join(@path.Path(".changeset/multi-stage.md"))
+    .to_string(),
+  )
+  assert_true(multi_cs.contains("\"moonbit:acme/core\": minor"))
+  assert_true(multi_cs.contains("\"moonbit:acme/utils\": patch"))
+  assert_true(multi_cs.contains("修复 中文摘要"))
 
   let staged = assign_bump_stages(["a", "b", "c"], [0, 1, 2], [0], [1])
   assert_true(staged[0].bump == @model.Major)
@@ -301,37 +347,37 @@ test "TUI state reducers and deterministic clack views support group multiselect
 }
 
 ///|
-test "TUI visual width, wrapping, redraw frames, changed-package detection, and NO_COLOR policy" {
-  assert_eq(visual_width("abc"), 3)
-  assert_eq(visual_width("中文"), 4)
-  assert_eq(visual_width("Ａ"), 2)
-  assert_eq(visual_width("e\u{0301}"), 1)
-  assert_eq(visual_width("✓"), 1)
-  assert_eq(visual_width("✗"), 1)
-  assert_eq(visual_width("👩🏽‍💻"), 2)
-  assert_eq(visual_width("1️⃣"), 2)
-  assert_eq(visual_width("❤️"), 2)
-  assert_eq(visual_width("⚠️"), 2)
-  assert_eq(visual_width("a\t"), 8)
-  assert_eq(visual_width("\u{001b}[31mred\u{001b}[0m"), 3)
-  assert_eq(visual_width("👩\u{200d}💻"), 2)
-  assert_eq(visual_line_count("abcd", 3), 2)
-  assert_eq(visual_line_count("中文a", 4), 2)
-  assert_eq(visual_line_count("ab中", 3), 2)
-  assert_eq(visual_line_count("ab中中", 3), 3)
-  assert_eq(visual_line_count("ab\u{0301}c", 2), 2)
-  assert_eq(visual_line_count("one\ntwo", 80), 2)
-  assert_eq(visual_line_count("中", 1), 1)
-  assert_eq(truncate_visual("中文测试abc", 7), "中文...")
-  let redraw = tui_redraw_sequence(3)
-  assert_true(redraw.contains("\u{001b}[3A\r\u{001b}[J"))
-  assert_true(!redraw.contains("\u{001b}[2J"))
-  assert_true(!redraw.contains("\u{001b}[?1049h"))
-  assert_true(!redraw.contains("\u{001b}[?1049l"))
-  assert_eq(tui_frame_output(2, "hello"), "\u{001b}[2A\r\u{001b}[Jhello\n")
-  assert_eq(tui_frame_output(0, "hello"), "hello\n")
-  assert_eq(style_text("plain", "31", false), "plain")
-  assert_true(style_text("red", "31", true).contains("\u{001b}[31m"))
+test "clack styling, visual width, changed-package detection, and NO_COLOR policy" {
+  assert_eq(@clack.display_width("abc"), 3)
+  assert_eq(@clack.display_width("中文"), 4)
+  assert_eq(@clack.display_width("Ａ"), 2)
+  assert_eq(@clack.display_width("e\u{0301}"), 1)
+  assert_eq(@clack.display_width("✓"), 1)
+  assert_eq(@clack.display_width("✗"), 1)
+  assert_eq(@clack.display_width("👩🏽‍💻"), 2)
+  assert_eq(@clack.display_width("1️⃣"), 2)
+  assert_eq(@clack.display_width("❤️"), 2)
+  assert_eq(@clack.display_width("⚠️"), 2)
+  assert_eq(@clack.display_width("\u{001b}[31mred\u{001b}[0m"), 3)
+  assert_eq(@clack.display_width("👩\u{200d}💻"), 2)
+
+  // Styler preserves outer SGR attributes cleanly and disables ANSI when color=false
+  assert_eq(style_red("plain", false), "plain")
+  assert_true(style_red("red", true).contains("\u{001b}[31m"))
+  let bold_ver = style_bold("@pkg/a", true) + "@" + style_bold("1.0.0", true)
+  let dimmed_ver = style_dim(bold_ver, true)
+  assert_eq(@clack.strip_ansi(dimmed_ver), "@pkg/a@1.0.0")
+  assert_true(dimmed_ver.contains("\u{001b}[22m\u{001b}[2m@"))
+  let patch_line = style_gray(
+    bold_ver +
+    ", " +
+    style_bold("@pkg/b", true) +
+    "@" +
+    style_bold("0.1.0", true),
+    true,
+  )
+  assert_eq(@clack.strip_ansi(patch_line), "@pkg/a@1.0.0, @pkg/b@0.1.0")
+  assert_true(patch_line.contains("\u{001b}[90m"))
 
   // NO_COLOR policy (https://no-color.org/) & TERM=dumb
   assert_true(
@@ -560,78 +606,7 @@ test "v0.3.0 CLI argument parser: --flag=value, --major, tagless --snapshot, --o
 }
 
 ///|
-test "v0.3.0 built-in TUI supports Space, UTF-8 Chinese editing, cursor movement, select-all, and clack note/init config" {
-  // Group select-all toggle ('a')
-  let rows = [
-    GroupHeader("changed packages", [0]),
-    GroupItem(0),
-    GroupHeader("unchanged packages", [1]),
-    GroupItem(1),
-  ]
-  let g0 = GroupMultiselectState::new(2)
-  let g_all = reduce_group_multiselect(g0, rows, Char("a"), required=true)
-  assert_eq(g_all.selected, [true, true])
-  let g_none = reduce_group_multiselect(g_all, rows, Char("a"), required=true)
-  assert_eq(g_none.selected, [false, false])
-
-  // Summary editor: Chinese UTF-8 + Space + Left/Right cursor + Backspace + Delete
-  let mut st = SummaryState::new()
-  st = reduce_summary(st, Char("修复"))
-  st = reduce_summary(st, Space)
-  st = reduce_summary(st, Char("中文乱码"))
-  assert_eq(st.text(), "修复 中文乱码")
-  st = reduce_summary(st, Left)
-  st = reduce_summary(st, Left)
-  st = reduce_summary(st, Char("显示"))
-  assert_eq(st.text(), "修复 中文显示乱码")
-  st = reduce_summary(st, Backspace)
-  assert_eq(st.text(), "修复 中文显乱码")
-  st = reduce_summary(st, Delete)
-  assert_eq(st.text(), "修复 中文显码")
-  assert_true(
-    render_text_prompt(
-      "Please enter a summary for this change (this will be in the changelogs).",
-      st,
-    ).contains("修复 中文显|码"),
-  )
-  st = reduce_summary(st, End)
-  assert_true(
-    render_text_prompt(
-      "Please enter a summary for this change (this will be in the changelogs).",
-      st,
-    ).contains("修复 中文显码|"),
-  )
-
-  // Note box exact visual-width right-border alignment (including CJK and ANSI color)
-  let note_box = render_note_box(
-    "NOTE",
-    [
-      "All packages that depend on these whose required versions will be incompatible will also be patch bumped when this changeset is applied.",
-      "支持中文宽字符与 ANSI 对齐测试",
-    ],
-    columns=60,
-    color=true,
-  )
-  let box_lines = note_box.split("\n").map(x => x.to_owned()).collect()
-  // Last line is trailing "│" when with_guide=true; lines 0..n-1 form the box
-  let expected_w = visual_width(box_lines[0])
-  for i in 0..<(box_lines.length() - 1) {
-    assert_eq(visual_width(box_lines[i]), expected_w)
-  }
-
-  // Changeset summary & intro blocks
-  let sum_block = render_changeset_summary(major=["@cs-demo/ui"], patch=[
-    "@cs-demo/utils",
-  ])
-  assert_true(sum_block.contains("◆  Summary of changesets:"))
-  assert_true(sum_block.contains("│  major:  @cs-demo/ui"))
-  assert_true(sum_block.contains("│  patch:  @cs-demo/utils"))
-  assert_true(
-    render_clack_intro("🌙 moonset v0.3.0", with_guide=true).has_prefix(
-      "┌  🌙 moonset v0.3.0\n│",
-    ),
-  )
-
+test "v0.3.0 CLI add message aliases, pre-1.0 major check, init config validation, and stderr diagnostics" {
   // `-m` / `--message` alias parsing
   let msg_add = arguments(["add", "-m", "short summary"])
   assert_eq(msg_add.command, "add")
