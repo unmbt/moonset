@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.5 - 2026-12-18
+
+### Patch Changes
+
+- [`9d285be`](https://github.com/unmbt/moonset/commit/9d285be01f3de9804bbed22a0400bd71f3ef5fe7) Thanks [@Wyatex](https://github.com/Wyatex)! - Migrate the CLI's inline TUI, SGR styling helpers, and native TTY helper (`cli/tty_native.c`) to `unmbt/clack@0.4.0`, covering interactive `init` and `add` flows (including editor handoff), headless `VirtualTerminal` integration tests, and updated third-party license notices and staging/verification scripts.
+
 ## 0.4.4 - 2026-12-08
 
 ### Patch Changes
