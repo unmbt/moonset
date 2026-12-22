@@ -1,13 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
+// Self-hosted terminal fonts bundled into the lazy xterm chunk
+import '@fontsource/cascadia-mono/latin-400.css';
+import '@fontsource/cascadia-mono/latin-700.css';
+import '@fontsource/cascadia-mono/symbols2-400.css';
+import '@fontsource/cascadia-mono/symbols2-700.css';
+import '@fontsource/cascadia-mono/braille-400.css';
+import '@fontsource/jetbrains-mono/latin-400.css';
+import '@fontsource/jetbrains-mono/latin-700.css';
 import type { ResolvedTheme } from '../lib/theme';
 import {
   evaluateInteractiveCommand,
   getScenarioById,
   type TerminalScenarioId,
 } from '../lib/terminalScripts';
+import {
+  DARK_XTERM_THEME,
+  LIGHT_XTERM_THEME,
+  TERMINAL_FONT,
+  waitForTerminalFont,
+} from '../lib/xtermConfig';
 
 export interface TerminalCanvasProps {
   theme: ResolvedTheme;
@@ -18,57 +33,7 @@ export interface TerminalCanvasProps {
   onReadyForInputChange: (ready: boolean) => void;
 }
 
-const DARK_XTERM_THEME = {
-  background: '#0D0F17',
-  foreground: '#E6EAF5',
-  cursor: '#818CF8',
-  cursorAccent: '#0D0F17',
-  selectionBackground: 'rgba(129, 140, 248, 0.28)',
-  black: '#1E2233',
-  red: '#F87171',
-  green: '#4ADE80',
-  yellow: '#FBBF24',
-  blue: '#60A5FA',
-  magenta: '#C084FC',
-  cyan: '#38BDF8',
-  white: '#E6EAF5',
-  brightBlack: '#64748B',
-  brightRed: '#FCA5A5',
-  brightGreen: '#86EFAC',
-  brightYellow: '#FDE68A',
-  brightBlue: '#93C5FD',
-  brightMagenta: '#D8B4FE',
-  brightCyan: '#7DD3FC',
-  brightWhite: '#FFFFFF',
-};
-
-const LIGHT_XTERM_THEME = {
-  background: '#F7F8FC',
-  foreground: '#171B26',
-  cursor: '#4F46E5',
-  cursorAccent: '#F7F8FC',
-  selectionBackground: 'rgba(79, 70, 229, 0.16)',
-  black: '#171B26',
-  red: '#DC2626',
-  green: '#15803D',
-  yellow: '#B45309',
-  blue: '#2563EB',
-  magenta: '#7C3AED',
-  cyan: '#0369A1',
-  white: '#E2E8F0',
-  brightBlack: '#64748B',
-  brightRed: '#EF4444',
-  brightGreen: '#16A34A',
-  brightYellow: '#D97706',
-  brightBlue: '#3B82F6',
-  brightMagenta: '#9333EA',
-  brightCyan: '#0284C7',
-  brightWhite: '#0F172A',
-};
-
 const PROMPT = '\x1b[2m~/workspace/acme-moon\x1b[0m \x1b[36m$\x1b[0m ';
-const TERMINAL_FONT =
-  "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 
 /**
  * Fixed row budgets guarantee every scenario (longest: `add`, 18 lines) stays fully
@@ -76,19 +41,11 @@ const TERMINAL_FONT =
  * out of view. Narrow screens wrap long lines, so they get a smaller font and more rows.
  */
 export const TERMINAL_LAYOUT = {
-  wide: { rows: 19, fontSize: 13 },
-  narrow: { rows: 25, fontSize: 11 },
+  wide: { rows: 19, fontSize: 14 },
+  narrow: { rows: 25, fontSize: 11.5 },
   narrowBreakpointPx: 560,
-  lineHeight: 1.25,
+  lineHeight: 1.0,
 } as const;
-
-function waitForTerminalFont(timeoutMs: number): Promise<void> {
-  if (typeof document === 'undefined' || !document.fonts?.load) return Promise.resolve();
-  return Promise.race([
-    document.fonts.load(`13px 'JetBrains Mono Variable'`).then(() => undefined),
-    new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
-  ]).catch(() => undefined);
-}
 
 export default function TerminalCanvas({
   theme,
@@ -134,6 +91,7 @@ export default function TerminalCanvas({
           letterSpacing: 0,
           cursorBlink: true,
           cursorStyle: 'bar',
+          customGlyphs: true,
           convertEol: true,
           scrollback: 200,
           rows: layout.rows,
@@ -143,11 +101,23 @@ export default function TerminalCanvas({
         term.loadAddon(fitAddon);
         term.open(host);
 
+        // Enable WebGL renderer for crisp custom box-drawing glyphs
+        try {
+          const webglAddon = new WebglAddon();
+          webglAddon.onContextLoss(() => {
+            webglAddon.dispose();
+          });
+          term.loadAddon(webglAddon);
+          term.clearTextureAtlas();
+        } catch {
+          // Gracefully fall back to DOM renderer if WebGL is unavailable
+        }
+
         let lastWidth = -1;
-        const applyLayout = () => {
+        const applyLayout = (force = false) => {
           if (cancelled || !term) return;
           const width = host.clientWidth;
-          if (width === lastWidth) return;
+          if (!force && width === lastWidth) return;
           lastWidth = width;
           const isNarrow = width < TERMINAL_LAYOUT.narrowBreakpointPx;
           const next = isNarrow ? TERMINAL_LAYOUT.narrow : TERMINAL_LAYOUT.wide;
@@ -165,7 +135,17 @@ export default function TerminalCanvas({
           }
         };
 
-        window.requestAnimationFrame(applyLayout);
+        if (document.fonts?.ready) {
+          document.fonts.ready
+            .then(() => {
+              if (cancelled || !term) return;
+              term.clearTextureAtlas();
+              applyLayout(true);
+            })
+            .catch(() => undefined);
+        }
+
+        window.requestAnimationFrame(() => applyLayout());
         resizeObserver = new ResizeObserver(() => applyLayout());
         resizeObserver.observe(host);
 
@@ -243,6 +223,7 @@ export default function TerminalCanvas({
     const term = termRef.current;
     if (!term || !terminalReady) return;
     term.options.theme = theme === 'dark' ? DARK_XTERM_THEME : LIGHT_XTERM_THEME;
+    term.clearTextureAtlas();
   }, [theme, terminalReady]);
 
   // Play the active scenario script with realistic pacing
@@ -315,7 +296,8 @@ export default function TerminalCanvas({
     <div
       ref={containerRef}
       data-terminal-ready={terminalReady ? 'true' : 'false'}
-      className={`w-full transition-opacity duration-500 ${terminalReady ? 'opacity-100' : 'opacity-0'}`}
+      onClick={() => termRef.current?.focus()}
+      className={`w-full cursor-text transition-opacity duration-500 ${terminalReady ? 'opacity-100' : 'opacity-0'}`}
     />
   );
 }
