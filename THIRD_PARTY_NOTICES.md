@@ -10,7 +10,7 @@ redistributing source or binaries.
 | mizchi/semver | https://github.com/mizchi/semver, 0.1.2 | Apache-2.0; SemVer 2.0.0 parsing and increment in `engine/version.mbt` |
 | unmbt/moon-manifest | https://github.com/unmbt/moon-manifest, 0.5.0 | MIT; lossless `moon.mod` / `moon.pkg` / `moon.work` parsing and edits |
 | unmbt/cac | https://github.com/unmbt/cac, 0.1.1 | MIT; CLI argument parsing |
-| unmbt/clack | https://github.com/unmbt/clack, 0.4.0 | MIT; interactive inline CLI prompts, terminal driver, and SGR styling |
+| unmbt/clack | https://github.com/unmbt/clack, 0.4.1 | MIT; interactive inline CLI prompts, terminal driver, and SGR styling |
 | bombshell-dev/clack (`@clack/prompts`, `@clack/core`) | https://github.com/bombshell-dev/clack, `@clack/prompts` v1.9.0 & `@clack/core` v1.6.0 | MIT; upstream prompt behavior and themes ported/adapted in `unmbt/clack` |
 | moonbitlang/moon_config | https://github.com/moonbitlang/parser, 0.4.6 | Apache-2.0; transitive dependency via `unmbt/moon-manifest` |
 | moonbitlang/lexer | https://github.com/moonbitlang/parser, 0.4.5 | Apache-2.0; transitive dependency via `unmbt/moon-manifest` |
