@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 - 2026-12-24
+
+### Minor Changes
+
+- [`850c76e`](https://github.com/unmbt/moonset/commit/850c76e61de7d14b0ec3a515ff5c50097fbd8134) Thanks [@Wyatex](https://github.com/Wyatex)! - Add cross-platform external code editor auto-detection and interactive editing for `moonset add` ([#15](https://github.com/unmbt/moonset/issues/15)): pressing Enter with an empty summary (or `Ctrl+E`) and `moonset add --open` now automatically detect running GUI editors (VS Code, Cursor, Windsurf, Antigravity, Zed, Sublime Text, JetBrains IDEs, etc.) or `PATH` fallbacks in addition to `MOONSET_EDITOR`/`LAUNCH_EDITOR`/`VISUAL`/`EDITOR`. GUI editors launch detached with a `Continue` / `Cancel` confirmation prompt (matching `@changesets/cli`), while terminal editors and `--wait`/`-w` commands inherit the TTY and block until closed. Also upgrade `unmbt/clack` to `0.4.1` and align CI workflows and `.mbti` interfaces with MoonBit `1.0.0-rc3+59b6157b9`.
+
+### Patch Changes
+
+- [`9d285be`](https://github.com/unmbt/moonset/commit/9d285be01f3de9804bbed22a0400bd71f3ef5fe7) Thanks [@Wyatex](https://github.com/Wyatex)! - Migrate the CLI's inline TUI, SGR styling helpers, and native TTY helper (`cli/tty_native.c`) to `unmbt/clack@0.4.1`, covering interactive `init` and `add` flows (including editor handoff), headless `VirtualTerminal` integration tests, and updated third-party license notices and staging/verification scripts.
+
 ## 0.4.4 - 2026-12-08
 
 ### Patch Changes
