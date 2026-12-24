@@ -440,7 +440,7 @@ fn build_cli() -> @cac.CAC {
   )
   .option("--empty", "Create an empty changeset")
   .option("--id <stem>", "Explicit changeset file stem", option_type=String)
-  .option("--open", "Open created changeset in $EDITOR")
+  .option("--open", "Open created changeset in an external editor")
   .option("--no-format", "Skip running configured formatter", negate=false)
   .option("--no-commit", "Skip auto-committing changeset", negate=false)
   |> ignore

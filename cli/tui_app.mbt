@@ -42,109 +42,6 @@ fn assign_bump_stages(
 }
 
 ///|
-/// Split `$VISUAL` / `$EDITOR` into executable + args without invoking a shell (`SEC-001`).
-fn parse_editor_command() -> (String, Array[String])? {
-  let raw = match @env.get_env_var("VISUAL") {
-    Some(v) if v.trim() != "" => v.trim().to_owned()
-    _ =>
-      match @env.get_env_var("EDITOR") {
-        Some(v) if v.trim() != "" => v.trim().to_owned()
-        _ => return None
-      }
-  }
-  let parts : Array[String] = []
-  let current = StringBuilder()
-  let mut in_single = false
-  let mut in_double = false
-  for ch in raw.to_array() {
-    if ch == '\'' && !in_double {
-      in_single = !in_single
-    } else if ch == '"' && !in_single {
-      in_double = !in_double
-    } else if (ch == ' ' || ch == '\t') && !in_single && !in_double {
-      let token = current.to_string()
-      if token != "" {
-        parts.push(token)
-        current.reset()
-      }
-    } else {
-      current.write_char(ch)
-    }
-  }
-  let tail = current.to_string()
-  if tail != "" {
-    parts.push(tail)
-  }
-  if parts.is_empty() {
-    None
-  } else {
-    Some((parts[0], parts[1:].to_owned()))
-  }
-}
-
-///|
-/// Launch `$VISUAL`/`$EDITOR` on `file_path` via parameterized argv (never a shell).
-async fn open_in_external_editor(file_path : String) -> Bool {
-  guard parse_editor_command() is Some((program, base_args)) else {
-    return false
-  }
-  let args = base_args + [file_path]
-  let out = @process.Cmd(program, args).run(
-    stdin=Empty,
-    stdout=Collect,
-    stderr=Collect,
-  ) catch {
-    _ => return false
-  }
-  out.exit_code == 0
-}
-
-///|
-priv enum EditorOutcome {
-  EditorResult(String)
-  EditorEmpty
-  EditorError
-}
-
-///|
-/// Open an external editor to author a multi-line changeset summary.
-/// `@clack.run_prompt` has already restored cooked terminal mode before this runs.
-async fn edit_summary_in_editor(initial : String) -> EditorOutcome {
-  guard parse_editor_command() is Some(_) else { return EditorError }
-  let tmp = @fs.tmpdir(prefix="moonset-summary-") catch {
-    _ => return EditorError
-  }
-  defer (@fs.remove(tmp, recursive=true) catch { _ => () })
-  let draft_path = @path.Path(tmp).join(@path.Path("SUMMARY.md")).to_string()
-  let header = if initial.trim() != "" {
-    initial + "\n"
-  } else {
-    "\n\n# Please enter a summary for your changes.\n# An empty message aborts the editor.\n"
-  }
-  @fs.write_text(draft_path, header) catch {
-    _ => return EditorError
-  }
-  if !open_in_external_editor(draft_path) {
-    return EditorError
-  }
-  let raw = @fs.read_text(draft_path) catch { _ => return EditorError }
-  let kept = raw
-    .replace_all(old="\r\n", new="\n")
-    .split("\n")
-    .filter(line => !line.trim().has_prefix("#"))
-    .map(line => line.to_owned())
-    .collect()
-    .join("\n")
-    .trim()
-    .to_owned()
-  if kept == "" {
-    EditorEmpty
-  } else {
-    EditorResult(kept)
-  }
-}
-
-///|
 fn normalize_rel_path(path : String) -> String {
   let slash = path.replace_all(old="\\", new="/").trim().to_owned()
   let trimmed = if slash.has_prefix("./") {
@@ -555,6 +452,7 @@ async fn interactive_add_with_session(
   loaded : @workspace.LoadedWorkspace,
   session : @clack.Session,
   has_editor? : Bool,
+  editor_runner? : async (@clack.Session, String) -> EditorOutcome,
 ) -> Int32 {
   let color = session.styler.enabled()
   let ignored_ids = @engine.resolve_ignored_units(
@@ -607,7 +505,7 @@ async fn interactive_add_with_session(
   })
   let editor_available = match has_editor {
     Some(v) => v
-    None => parse_editor_command() is Some(_)
+    None => true
   }
 
   @clack.intro("🌙 moonset v" + cli_version(), session~)
@@ -825,9 +723,14 @@ async fn interactive_add_with_session(
         ) {
         SummaryCancelled => return 130
         SummarySubmitted(entered) => entered.trim().to_owned()
-        SummaryOpenEditor(draft) =>
-          match edit_summary_in_editor(draft) {
+        SummaryOpenEditor(draft) => {
+          let outcome = match editor_runner {
+            Some(run_editor) => run_editor(session, draft)
+            None => edit_summary_in_editor(session, draft)
+          }
+          match outcome {
             EditorResult(edited) => edited
+            EditorCancelled => return 130
             EditorEmpty =>
               match
                 ask_required_summary(
@@ -849,6 +752,7 @@ async fn interactive_add_with_session(
                 None => return 130
               }
           }
+        }
       }
   }
 

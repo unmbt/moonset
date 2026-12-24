@@ -725,3 +725,304 @@ test "cac-backed CLI parsing edge cases: stdout dash, git-tag alias, no-format, 
     assert_true(rejected)
   }
 }
+
+///|
+fn assert_editor_cmd(
+  actual : EditorCommand?,
+  expected_program : String,
+  expected_args : Array[String],
+  expected_mode : EditorMode,
+) -> Unit raise {
+  guard actual is Some(cmd) else {
+    fail("expected Some(EditorCommand), got None")
+  }
+  assert_eq(cmd.program, expected_program)
+  assert_eq(cmd.args, expected_args)
+  assert_true(cmd.mode == expected_mode)
+}
+
+///|
+test "editor command parsing, mode classification, and cross-platform running-editor detection" {
+  // 1. Env var priority: MOONSET_EDITOR > LAUNCH_EDITOR > VISUAL > EDITOR
+  let env1 = fn(k : String) -> String? {
+    match k {
+      "MOONSET_EDITOR" =>
+        Some(
+          "\"C:\\Program Files\\Microsoft VS Code\\Code.exe\" --reuse-window",
+        )
+      "LAUNCH_EDITOR" => Some("cursor")
+      "VISUAL" => Some("zed")
+      "EDITOR" => Some("nvim")
+      _ => None
+    }
+  }
+  assert_editor_cmd(
+    parse_editor_env(env1),
+    "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+    ["--reuse-window"],
+    Gui,
+  )
+
+  let env2 = fn(k : String) -> String? {
+    match k {
+      "LAUNCH_EDITOR" => Some("code --wait")
+      "EDITOR" => Some("vim")
+      _ => None
+    }
+  }
+  assert_editor_cmd(parse_editor_env(env2), "code", ["--wait"], Blocking)
+
+  let env3 = fn(k : String) -> String? {
+    match k {
+      "EDITOR" => Some("nvim -u NONE")
+      _ => None
+    }
+  }
+  assert_editor_cmd(parse_editor_env(env3), "nvim", ["-u", "NONE"], Blocking)
+
+  assert_true(classify_editor_mode("cursor", []) == Gui)
+  assert_true(classify_editor_mode("cursor", ["-w"]) == Blocking)
+  assert_true(classify_editor_mode("nano", []) == Blocking)
+  assert_true(
+    classify_editor_mode("/usr/bin/open", ["-a", "Visual Studio Code.app"]) ==
+    Gui,
+  )
+
+  // 2. Integrated terminal host hints
+  let cursor_hints = detect_terminal_host_hints(fn(k) {
+    match k {
+      "VSCODE_GIT_ASKPASS_NODE" =>
+        Some("C:\\Users\\dev\\AppData\\Local\\Programs\\cursor\\Cursor.exe")
+      "TERM_PROGRAM" => Some("vscode")
+      _ => None
+    }
+  })
+  assert_eq(cursor_hints[0], "cursor")
+
+  let zed_hints = detect_terminal_host_hints(fn(k) {
+    if k == "TERM_PROGRAM" {
+      Some("zed")
+    } else {
+      None
+    }
+  })
+  assert_eq(zed_hints, ["zed"])
+
+  // 3. Windows running process matching (prefers host IDE hint & ignores updaters)
+  let win_procs = [
+    "C:\\Windows\\System32\\svchost.exe", "C:\\Users\\dev\\AppData\\Local\\Programs\\Microsoft VS Code\\tools\\inno_updater.exe",
+    "C:\\Users\\dev\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", "C:\\Users\\dev\\AppData\\Local\\Programs\\cursor\\Cursor.exe",
+  ]
+  assert_editor_cmd(
+    match_windows_running_editor(win_procs, []),
+    "C:\\Users\\dev\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+    [],
+    Gui,
+  )
+  assert_editor_cmd(
+    match_windows_running_editor(win_procs, ["cursor"]),
+    "C:\\Users\\dev\\AppData\\Local\\Programs\\cursor\\Cursor.exe",
+    [],
+    Gui,
+  )
+
+  // 4. macOS running process matching
+  let mac_procs = [
+    "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper",
+    "/Applications/Visual Studio Code.app/Contents/MacOS/Electron", "/Applications/Cursor.app/Contents/MacOS/Cursor",
+    "/Applications/WebStorm.app/Contents/MacOS/webstorm",
+  ]
+  assert_editor_cmd(
+    match_macos_running_editor(mac_procs, []),
+    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+    [],
+    Gui,
+  )
+  assert_editor_cmd(
+    match_macos_running_editor(mac_procs, ["cursor"]),
+    "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+    [],
+    Gui,
+  )
+  assert_editor_cmd(
+    match_macos_running_editor(
+      ["/Applications/WebStorm.app/Contents/MacOS/webstorm"],
+      [],
+    ),
+    "/usr/bin/open",
+    ["-a", "/Applications/WebStorm.app"],
+    Gui,
+  )
+
+  // 5. Linux running process matching
+  assert_editor_cmd(
+    match_linux_running_editor(["bash", "zed-editor", "code"], ["zed"]),
+    "zed",
+    [],
+    Gui,
+  )
+
+  // 6. Summary extraction strips '#' comment lines and normalizes CRLF
+  assert_eq(
+    extract_editor_summary(
+      "# comment\r\nAdd external editor support\r\n\r\n- Auto-detect VS Code\r\n  # ignored indented comment\r\n",
+    ),
+    "Add external editor support\n\n- Auto-detect VS Code",
+  )
+  assert_eq(extract_editor_summary("\n# only comments\n  # still empty\n"), "")
+}
+
+///|
+async test "interactive external editor flow supports GUI Continue/Cancel/Ctrl+C, blocking mode, and full add handoff" {
+  // 1. GUI mode: launcher writes summary, user confirms Continue (Enter)
+  let vt_ok = @clack.VirtualTerminal([b"\r"], tty=true)
+  let s_ok = @clack.Session(
+    term=vt_ok,
+    color_level=None,
+    with_guide=true,
+    cancel_message="Canceled... 👋",
+  )
+  let mut observed_path = ""
+  let res_ok = edit_summary_with_launcher(s_ok, "", Gui, async fn(path) {
+    observed_path = path
+    assert_true(path.has_suffix("changeset.md"))
+    @fs.write_text(
+      path, "Support editing changesets in VS Code\n\n# Please enter a summary\n",
+    )
+    true
+  })
+  assert_true(res_ok is EditorResult("Support editing changesets in VS Code"))
+  assert_true(vt_ok.all_output().contains("Opening external editor..."))
+  assert_true(vt_ok.all_output().contains("Continue"))
+  assert_true(vt_ok.all_output().contains("Cancel"))
+  // Temp directory is cleaned up after editing completes
+  assert_true(!@fs.exists(observed_path))
+
+  // 2. GUI mode: user picks Cancel ('n') -> EditorEmpty
+  let vt_cancel_opt = @clack.VirtualTerminal([b"n"], tty=true)
+  let s_cancel_opt = @clack.Session(
+    term=vt_cancel_opt,
+    color_level=None,
+    with_guide=true,
+    cancel_message="Canceled... 👋",
+  )
+  let res_cancel_opt = edit_summary_with_launcher(s_cancel_opt, "", Gui, async fn(
+    path,
+  ) {
+    @fs.write_text(path, "Should be ignored on Cancel\n")
+    true
+  })
+  assert_true(res_cancel_opt is EditorEmpty)
+
+  // 3. GUI mode: user hits Ctrl+C -> EditorCancelled
+  let vt_abort = @clack.VirtualTerminal([b"\x03"], tty=true)
+  let s_abort = @clack.Session(
+    term=vt_abort,
+    color_level=None,
+    with_guide=true,
+    cancel_message="Canceled... 👋",
+  )
+  let res_abort = edit_summary_with_launcher(s_abort, "", Gui, _ => true)
+  assert_true(res_abort is EditorCancelled)
+
+  // 4. Blocking mode: reads directly without confirm prompt
+  let vt_blk = @clack.VirtualTerminal([], tty=true)
+  let s_blk = @clack.Session(
+    term=vt_blk,
+    color_level=None,
+    with_guide=true,
+    cancel_message="Canceled... 👋",
+  )
+  let res_blk = edit_summary_with_launcher(s_blk, "initial draft", Blocking, async fn(
+    path,
+  ) {
+    let template = @fs.read_text(path)
+    assert_true(template.contains("initial draft"))
+    @fs.write_text(path, "Edited via vim\n# comment\n")
+    true
+  })
+  assert_true(res_blk is EditorResult("Edited via vim"))
+  assert_eq(vt_blk.all_output(), "")
+
+  // 5. Launch failure -> EditorError
+  let vt_err = @clack.VirtualTerminal([], tty=true)
+  let s_err = @clack.Session(term=vt_err, color_level=None, with_guide=true)
+  let res_err = edit_summary_with_launcher(s_err, "", Gui, _ => false)
+  assert_true(res_err is EditorError)
+
+  // 6. End-to-end interactive_add: single package -> Patch (Enter) -> empty summary (Enter) -> GUI confirm (Enter)
+  let root = @fs.tmpdir(prefix="moonset-clack-add-editor-")
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
+  @fs.mkdir(
+    @path.Path(root).join(@path.Path(".changeset")).to_string(),
+    recursive=true,
+    allow_existing=true,
+  )
+  let unit = @model.ReleaseUnit::{
+    id: "moonbit:acme/app",
+    native_name: "acme/app",
+    ecosystem: @model.MoonBit,
+    workspace_id: "main",
+    root: "",
+    manifest: "moon.mod",
+    version_path: "moon.mod",
+    version_field: "version",
+    version: Some("1.0.0"),
+    version_span: None,
+    visibility: @model.Public,
+    publish: true,
+    publish_config: None,
+    dependencies: [],
+  }
+  let loaded = @workspace.LoadedWorkspace::{
+    snapshot: @model.WorkspaceSnapshot::{
+      root,
+      workspaces: [],
+      units: [unit],
+      ownership: [],
+      unmanaged: [],
+      config: @model.Config::default(),
+      sources: {},
+      changed_files: [],
+      warnings: [],
+      git_head: None,
+    },
+    changesets: [],
+    pre: None,
+    changeset_directory: ".changeset",
+    changeset_commits: {},
+  }
+  let opts = {
+    ..arguments(["add", "--id", "editor-gui", "--no-format", "--no-commit"]),
+    cwd: root,
+    no_color: true,
+  }
+  // Enter (patch) -> Enter (empty summary -> open editor) -> Enter (Continue in GUI confirm)
+  let vt_e2e = @clack.VirtualTerminal([b"\r", b"\r", b"\r"], tty=true)
+  let s_e2e = @clack.Session(
+    term=vt_e2e,
+    color_level=None,
+    with_guide=true,
+    cancel_message="Canceled... 👋",
+  )
+  let code = interactive_add_with_session(opts, loaded, s_e2e, editor_runner=async fn(
+    sess,
+    draft,
+  ) {
+    edit_summary_with_launcher(sess, draft, Gui, async fn(path) {
+      @fs.write_text(
+        path, "Multi-line summary\n\n- Written in VS Code\n# comment\n",
+      )
+      true
+    })
+  })
+  assert_eq(code, 0)
+  let out = vt_e2e.all_output()
+  assert_true(out.contains("(submit nothing to open an external editor)"))
+  assert_true(out.contains("Opening external editor..."))
+  let written = @fs.read_text(
+    @path.Path(root).join(@path.Path(".changeset/editor-gui.md")).to_string(),
+  )
+  assert_true(written.contains("\"moonbit:acme/app\": patch"))
+  assert_true(written.contains("Multi-line summary\n\n- Written in VS Code"))
+}
