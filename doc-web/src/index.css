@@ -710,12 +710,17 @@
 
 /* Xterm custom polish */
 .moonset-xterm .xterm {
-  padding: 0.25rem 0;
+  padding: 0 !important;
 }
 
-.moonset-xterm .xterm-viewport {
+.moonset-xterm .xterm .xterm-viewport {
+  background-color: transparent !important;
   overflow-y: auto !important;
   scrollbar-width: thin;
+}
+
+.moonset-xterm .xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
 }
 
 /* ------------------------------------------------------------------ */
